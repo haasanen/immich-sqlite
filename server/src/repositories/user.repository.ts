@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { sql, type ExpressionBuilder, type Insertable, type Kysely, type Updateable } from 'kysely';
 import { jsonArrayFrom } from 'kysely/helpers/postgres';
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { DateTime } from 'luxon';
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
@@ -10,6 +11,7 @@ import { DB } from 'src/schema/index.js';
 import { UserTable } from 'src/schema/tables/user.table.js';
 import type { UserMetadata, UserMetadataItem } from 'src/types.js';
 import { asUuid } from 'src/utils/database.js';
+import { jsonArrayFrom } from 'src/utils/sql-json.js';
 
 export interface UserListFilter {
   id?: string;

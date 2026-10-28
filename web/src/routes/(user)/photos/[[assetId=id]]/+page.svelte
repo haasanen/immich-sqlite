@@ -27,6 +27,7 @@
   import { getAssetMediaUrl, memoryLaneTitle } from '#lib/utils.ts';
   import { type OnLink, type OnUnlink } from '#lib/utils/actions.ts';
   import { openFileUploadDialog } from '#lib/utils/file-uploader.ts';
+  import { BROWSE_ONLY } from '#lib/fork.ts';
   import { getAltText } from '#lib/utils/thumbnail-util.ts';
   import { toTimelineAsset } from '#lib/utils/timeline-util.ts';
   import { AssetVisibility } from '@immich/sdk';
@@ -106,7 +107,7 @@
       </ImageCarousel>
     {/if}
     {#snippet empty()}
-      <EmptyPlaceholder text={$t('no_assets_message')} onClick={() => openFileUploadDialog()} class="mx-auto mt-10" />
+      <EmptyPlaceholder text={$t('no_assets_message')} onClick={BROWSE_ONLY ? undefined : () => openFileUploadDialog()} class="mx-auto mt-10" />
     {/snippet}
   </Timeline>
 </UserPageLayout>

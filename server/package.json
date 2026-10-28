@@ -44,6 +44,7 @@
     "@immich/plugin-sdk": "workspace:*",
     "@immich/sql-tools": "^0.7.0",
     "@nestjs/bullmq": "^12.0.0",
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
     "@nestjs/common": "^12.0.0",
     "@nestjs/core": "^12.0.0",
     "@nestjs/platform-express": "^12.0.0",
@@ -66,11 +67,14 @@
     "@socket.io/redis-adapter": "^8.3.0",
     "aaguids": "^0.0.72",
     "archiver": "^8.0.0",
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
     "async-lock": "^1.4.0",
     "bcrypt": "^6.0.0",
+    "better-sqlite3": "^12.11.1",
     "body-parser": "^2.2.0",
     "bullmq": "^6.0.0",
     "chokidar": "^6.0.0",
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
     "compression": "^1.8.0",
     "cookie": "^2.0.0",
     "cookie-parser": "^1.4.7",
@@ -84,6 +88,7 @@
     "handlebars": "^4.7.8",
     "helmet": "^8.1.0",
     "ioredis": "^6.0.0",
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
     "jose": "^6.0.0",
     "js-yaml": "^5.0.0",
     "jsonwebtoken": "^9.0.2",
@@ -100,9 +105,7 @@
     "nestjs-zod": "^5.5.0",
     "nodemailer": "^10.0.0",
     "openid-client": "^6.3.3",
-    "pg": "^8.11.3",
     "picomatch": "^4.0.2",
-    "postgres": "3.4.9",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-email": "^6.0.0",
@@ -131,6 +134,7 @@
     "@types/archiver": "^8.0.0",
     "@types/async-lock": "^1.4.2",
     "@types/bcrypt": "^6.0.0",
+    "@types/better-sqlite3": "^9.6.0",
     "@types/body-parser": "^1.19.6",
     "@types/compression": "^1.7.5",
     "@types/cookie-parser": "^1.4.8",

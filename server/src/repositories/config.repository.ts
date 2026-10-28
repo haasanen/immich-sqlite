@@ -1,28 +1,16 @@
-import { DatabaseConnectionParams } from '@immich/sql-tools';
-import { RegisterQueueOptions } from '@nestjs/bullmq';
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { QueueOptions } from 'bullmq';
 import { Request, Response } from 'express';
 import { HelmetOptions } from 'helmet';
-import { RedisOptions } from 'ioredis';
 import { CLS_ID, ClsModuleOptions } from 'nestjs-cls';
 import { OpenTelemetryModuleOptions } from 'nestjs-otel/lib/interfaces/index.js';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { IWorker, citiesFile } from 'src/constants.js';
 import { Telemetry } from 'src/decorators.js';
 import { EnvSchema } from 'src/dtos/env.dto.js';
-import {
-  DatabaseExtension,
-  ImmichEnvironment,
-  ImmichHeader,
-  ImmichTelemetry,
-  ImmichWorker,
-  LogFormat,
-  LogLevel,
-  QueueName,
-} from 'src/enum.js';
-import type { VectorExtension } from 'src/types.js';
+import { ImmichEnvironment, ImmichHeader, ImmichTelemetry, ImmichWorker, LogFormat, LogLevel } from 'src/enum.js';
+import { setDifference } from 'src/utils/set.js';
+import { SqliteConnectionParams } from 'src/utils/sqlite-database.js';
 
 export interface EnvData {
   host?: string;
@@ -48,11 +36,6 @@ export interface EnvData {
     thirdPartySupportUrl?: string;
   };
 
-  bull: {
-    config: QueueOptions;
-    queues: RegisterQueueOptions[];
-  };
-
   cls: {
     config: ClsModuleOptions;
   };
@@ -62,9 +45,8 @@ export interface EnvData {
   };
 
   database: {
-    config: DatabaseConnectionParams;
+    config: SqliteConnectionParams;
     skipMigrations: boolean;
-    vectorExtension?: VectorExtension;
   };
 
   licensePublicKey: {
@@ -99,7 +81,7 @@ export interface EnvData {
     corePlugin: string;
   };
 
-  redis: RedisOptions;
+  redis: null;
 
   setup: {
     allow: boolean;
@@ -151,22 +133,7 @@ const asSet = <T>(value: string | undefined, defaults: T[]) => {
   return new Set(values.length === 0 ? defaults : (values as T[]));
 };
 
-type CspOptions = Exclude<NonNullable<HelmetOptions['contentSecurityPolicy']>, boolean>;
-type CspDirectives = NonNullable<CspOptions['directives']>;
-
-export const applyCspHashes = (directives: CspDirectives, manifest: Record<string, string[]>): CspDirectives => {
-  const merged = { ...directives };
-  for (const [directive, hashes] of Object.entries(manifest)) {
-    const sources = merged[directive];
-    if (Array.isArray(sources) && !sources.includes(`'unsafe-inline'`)) {
-      merged[directive] = [...sources, ...hashes];
-    }
-  }
-
-  return merged;
-};
-
-const resolveHelmetFile = (helmetFile: 'true' | 'false' | string | undefined, webRoot: string) => {
+const resolveHelmetFile = (helmetFile: 'true' | 'false' | string | undefined) => {
   // default is off
   if (!helmetFile || helmetFile === 'false') {
     return;
@@ -174,35 +141,11 @@ const resolveHelmetFile = (helmetFile: 'true' | 'false' | string | undefined, we
 
   helmetFile = helmetFile === 'true' ? join(import.meta.dirname, '..', '..', 'helmet.json') : helmetFile;
 
-  let config: HelmetOptions;
   try {
-    config = JSON.parse(readFileSync(helmetFile).toString()) as HelmetOptions;
+    return JSON.parse(readFileSync(helmetFile).toString()) as HelmetOptions;
   } catch (error) {
     throw new Error(`Failed to read helmet file: ${helmetFile}`, { cause: error });
   }
-
-  const contentSecurityPolicy = config.contentSecurityPolicy;
-  if (!contentSecurityPolicy || typeof contentSecurityPolicy === 'boolean' || !contentSecurityPolicy.directives) {
-    return config;
-  }
-
-  // merge with csp build-time metadata
-  const manifestFile = join(webRoot, '.csp.json');
-
-  if (!existsSync(join(webRoot, 'index.html')) || !existsSync(manifestFile)) {
-    return config;
-  }
-
-  let manifest: Record<string, string[]>;
-  try {
-    manifest = JSON.parse(readFileSync(manifestFile).toString()) as Record<string, string[]>;
-  } catch (error) {
-    throw new Error(`Failed to read CSP manifest: ${manifestFile}`, { cause: error });
-  }
-
-  const directives = applyCspHashes(contentSecurityPolicy.directives, manifest);
-
-  return { ...config, contentSecurityPolicy: { ...contentSecurityPolicy, directives } };
 };
 
 const getEnv = (): EnvData => {
@@ -219,7 +162,7 @@ const getEnv = (): EnvData => {
 
   const includedWorkers = asSet(dto.IMMICH_WORKERS_INCLUDE, [ImmichWorker.Api, ImmichWorker.Microservices]);
   const excludedWorkers = asSet(dto.IMMICH_WORKERS_EXCLUDE, []);
-  const workers = [...includedWorkers.difference(excludedWorkers)];
+  const workers = [...setDifference(includedWorkers, excludedWorkers)];
   for (const worker of workers) {
     if (!WORKER_TYPES.has(worker)) {
       throw new Error(`Invalid worker(s) found: ${workers.join(',')}`);
@@ -234,62 +177,27 @@ const getEnv = (): EnvData => {
     web: join(buildFolder, 'www'),
   };
 
-  let redisConfig = {
-    host: dto.REDIS_HOSTNAME || 'redis',
-    port: dto.REDIS_PORT || 6379,
-    db: dto.REDIS_DBINDEX || 0,
-    username: dto.REDIS_USERNAME || undefined,
-    password: dto.REDIS_PASSWORD || undefined,
-    path: dto.REDIS_SOCKET || undefined,
-  };
-
-  const redisUrl = dto.REDIS_URL;
-  if (redisUrl && redisUrl.startsWith('ioredis://')) {
-    try {
-      redisConfig = JSON.parse(Buffer.from(redisUrl.slice(10), 'base64').toString());
-    } catch (error) {
-      throw new Error('Failed to decode redis options', { cause: error });
-    }
-  }
-
   const includedTelemetries =
     dto.IMMICH_TELEMETRY_INCLUDE === 'all'
       ? new Set(Object.values(ImmichTelemetry))
       : asSet<ImmichTelemetry>(dto.IMMICH_TELEMETRY_INCLUDE, []);
 
   const excludedTelemetries = asSet<ImmichTelemetry>(dto.IMMICH_TELEMETRY_EXCLUDE, []);
-  const telemetries = includedTelemetries.difference(excludedTelemetries);
+  const telemetries = setDifference(includedTelemetries, excludedTelemetries);
   for (const telemetry of telemetries) {
     if (!TELEMETRY_TYPES.has(telemetry)) {
       throw new Error(`Invalid telemetry found: ${telemetry}`);
     }
   }
 
-  const databaseConnection: DatabaseConnectionParams = dto.DB_URL
-    ? { connectionType: 'url', url: dto.DB_URL }
-    : {
-        connectionType: 'parts',
-        host: dto.DB_HOSTNAME || 'database',
-        port: dto.DB_PORT || 5432,
-        username: dto.DB_USERNAME || 'postgres',
-        password: dto.DB_PASSWORD || 'postgres',
-        database: dto.DB_DATABASE_NAME || 'immich',
-        ssl: dto.DB_SSL_MODE || undefined,
-      };
-
-  let vectorExtension: VectorExtension | undefined;
-  if (dto.DB_VECTOR_EXTENSION) {
-    switch (dto.DB_VECTOR_EXTENSION) {
-      case 'pgvector': {
-        vectorExtension = DatabaseExtension.Vector;
-        break;
-      }
-      case 'vectorchord': {
-        vectorExtension = DatabaseExtension.VectorChord;
-        break;
-      }
-    }
-  }
+  // This fork is SQLite-only: there is no engine selection in the product,
+  // and no Postgres code paths or harness remain.
+  const databaseConnection: SqliteConnectionParams = {
+    connectionType: 'sqlite',
+    // fork default: live on the /data volume so the whole product state
+    // (library DB included) survives container recreation with zero config
+    filename: dto.DB_LOCATION ?? join(dto.IMMICH_MEDIA_LOCATION ?? '/data', 'immich.db'),
+  };
 
   return {
     host: dto.IMMICH_HOST,
@@ -315,19 +223,6 @@ const getEnv = (): EnvData => {
       thirdPartySupportUrl: dto.IMMICH_THIRD_PARTY_SUPPORT_URL,
     },
 
-    bull: {
-      config: {
-        prefix: 'immich_bull',
-        connection: { ...redisConfig },
-        defaultJobOptions: {
-          attempts: 1,
-          removeOnComplete: true,
-          removeOnFail: false,
-        },
-      },
-      queues: Object.values(QueueName).map((name) => ({ name })),
-    },
-
     cls: {
       config: {
         middleware: {
@@ -345,11 +240,10 @@ const getEnv = (): EnvData => {
     database: {
       config: databaseConnection,
       skipMigrations: dto.DB_SKIP_MIGRATIONS ?? false,
-      vectorExtension,
     },
 
     helmet: {
-      config: resolveHelmetFile(dto.IMMICH_HELMET_FILE, folders.web),
+      config: resolveHelmetFile(dto.IMMICH_HELMET_FILE),
     },
 
     licensePublicKey: isProd ? productionKeys : stagingKeys,
@@ -368,7 +262,8 @@ const getEnv = (): EnvData => {
       },
     },
 
-    redis: redisConfig,
+    // Fork target: no Redis anywhere (embedded queue; socket.io in-memory adapter).
+    redis: null,
 
     resourcePaths: {
       lockFile: join(buildFolder, 'build-lock.json'),

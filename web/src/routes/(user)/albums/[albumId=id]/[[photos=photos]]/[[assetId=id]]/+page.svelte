@@ -1,5 +1,6 @@
 <script lang="ts">
   import { scrollMemoryClearer } from '#lib/actions/scroll-memory.svelte.ts';
+  import { BROWSE_ONLY } from '#lib/fork.ts';
   import ActionMenuItem from '#lib/components/ActionMenuItem.svelte';
   import HeaderActionButton from '#lib/components/HeaderActionButton.svelte';
   import OnEvents from '#lib/components/OnEvents.svelte';
@@ -273,6 +274,7 @@
   const { Cast } = $derived(getGlobalActions($t));
   const Actions = $derived(getAlbumActions($t, album));
   const { AddAssets, Upload } = $derived(getAlbumAssetsActions($t, album, timelineMultiSelectManager.assets));
+  const albumUploadActions = BROWSE_ONLY ? [] : [Upload];
 
   const Close = $derived({
     title: $t('go_back'),
@@ -285,7 +287,7 @@
 
 <OnEvents {onAlbumAddAssets} {onAlbumRemoveAssets} onAssetsDelete={() => refreshAlbum()} />
 
-<CommandPaletteDefaultProvider name={$t('album')} actions={[AddAssets, Upload, Close, ...Object.values(Actions)]} />
+<CommandPaletteDefaultProvider name={$t('album')} actions={[AddAssets, ...albumUploadActions, Close, ...Object.values(Actions)]} />
 
 <div class="flex overflow-hidden" {@attach scrollMemoryClearer({ routeStartsWith: Route.albums() })}>
   <div class="relative w-full shrink">
@@ -518,7 +520,7 @@
           {/snippet}
 
           {#snippet trailing()}
-            <HeaderActionButton action={Upload} />
+            {#if !BROWSE_ONLY}<HeaderActionButton action={Upload} />{/if}
             <HeaderActionButton action={AddAssets} />
           {/snippet}
         </ControlAppBar>

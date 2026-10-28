@@ -1,11 +1,11 @@
 import { OrchestrationApiModule, controllers as futoBackupsControllers } from '@futo-org/backups-orchestrator-api';
 import { BullModule } from '@nestjs/bullmq';
 import { Inject, Module, OnModuleDestroy, OnModuleInit, applyDecorators, forwardRef } from '@nestjs/common';
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { ScheduleModule, SchedulerRegistry } from '@nestjs/schedule';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { ClsModule } from 'nestjs-cls';
-import { KyselyModule } from 'nestjs-kysely';
 import { OpenTelemetryModule } from 'nestjs-otel';
 import { ZodSerializerInterceptor, ZodValidationPipe } from 'nestjs-zod';
 import { existsSync } from 'node:fs';
@@ -14,6 +14,7 @@ import { commandsAndQuestions } from 'src/commands/index.js';
 import { IWorker } from 'src/constants.js';
 import { controllers } from 'src/controllers/index.js';
 import { ImmichEnvironment, ImmichWorker } from 'src/enum.js';
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { MaintenanceAuthGuard } from 'src/maintenance/maintenance-auth.guard.js';
 import { MaintenanceHealthRepository } from 'src/maintenance/maintenance-health.repository.js';
 import { MaintenanceWebsocketRepository } from 'src/maintenance/maintenance-websocket.repository.js';
@@ -29,6 +30,7 @@ import { ConfigRepository } from 'src/repositories/config.repository.js';
 import { DatabaseRepository } from 'src/repositories/database.repository.js';
 import { EventRepository } from 'src/repositories/event.repository.js';
 import { repositories } from 'src/repositories/index.js';
+import { LocalQueueModule } from 'src/repositories/local-queue.module.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { ProcessRepository } from 'src/repositories/process.repository.js';
 import { StorageRepository } from 'src/repositories/storage.repository.js';
@@ -36,12 +38,13 @@ import { SystemMetadataRepository } from 'src/repositories/system-metadata.repos
 import { TelemetryRepository, teardownTelemetry } from 'src/repositories/telemetry.repository.js';
 import { UserRepository } from 'src/repositories/user.repository.js';
 import { WebsocketRepository } from 'src/repositories/websocket.repository.js';
+import { DB } from 'src/schema/index.js';
 import { AuthService } from 'src/services/auth.service.js';
 import { CliService } from 'src/services/cli.service.js';
 import { DatabaseBackupService } from 'src/services/database-backup.service.js';
 import { services } from 'src/services/index.js';
 import { QueueService } from 'src/services/queue.service.js';
-import { getKyselyConfig } from 'src/utils/database.js';
+import { createSqliteKysely } from 'src/utils/database.js';
 import { configureUserAgent } from 'src/utils/fetch.js';
 import { detectMediaLocation, getBackupsStatePath } from 'src/utils/storage.js';
 
@@ -67,14 +70,46 @@ const futoBackupsCachePath = join(detectMediaLocation(storage.mediaLocation, exi
 for (const controller of futoBackupsControllers) {
   applyDecorators(Authenticated({ admin: true }), ApiExcludeController())(controller);
 }
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 
-const commonImports = [
-  ClsModule.forRoot(cls.config),
-  KyselyModule.forRoot(getKyselyConfig(database.config)),
-  OpenTelemetryModule.forRoot(otel),
+// FORK: replaces nestjs-kysely KyselyModule.forRoot with the identical global
+// provider (token 'KyselyModuleConnectionToken'), but the client is built by
+// createSqliteKysely(): one synchronous SQLite handle requires an adapter-level
+// lock so a flow's plain write can never piggyback onto another transaction's
+// open BEGIN and be lost when it rolls back (CI session-death class of bugs).
+class KyselyClientHolder implements OnApplicationShutdown {
+  client = createSqliteKysely<DB>(database.config);
+
+  async onApplicationShutdown(): Promise<void> {
+    await this.client.destroy();
+  }
+}
+
+@Module({})
+class KyselyForkModuleDef {}
+
+const kyselyConnectionProvider = {
+  provide: 'KyselyModuleConnectionToken',
+  useFactory: (holder: KyselyClientHolder) => holder.client,
+  inject: [KyselyClientHolder],
+};
+
+const kyselyForkModule: DynamicModule = {
+  module: KyselyForkModuleDef,
+  global: true,
+  providers: [KyselyClientHolder, kyselyConnectionProvider],
+  exports: [kyselyConnectionProvider],
+};
+
+const commonImports = [ClsModule.forRoot(cls.config), kyselyForkModule, OpenTelemetryModule.forRoot(otel)];
+
+// Fork: embedded in-process queue (no Redis/BullMQ). Queue tuning lives here,
+// not in env config — upstream's BullMQ defaultJobOptions values are preserved.
+const queueImports = [
+  LocalQueueModule.register(Object.values(QueueName), {
+    defaultJobOptions: { attempts: 1, removeOnComplete: true, removeOnFail: false },
+  }),
 ];
-
-const bullImports = [BullModule.forRoot(bull.config), BullModule.registerQueue(...bull.queues)];
 
 // eslint-disable-next-line unicorn/no-top-level-side-effects
 configureUserAgent();
@@ -139,6 +174,7 @@ export class BaseModule implements OnModuleInit, OnModuleDestroy {
       }),
     }),
   ],
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
   controllers: [...controllers],
   providers: [...common, ...apiMiddleware, { provide: IWorker, useValue: ImmichWorker.Api }],
   exports: [AuthService, WebsocketRepository],
@@ -201,13 +237,13 @@ export class MaintenanceModule {
 }
 
 @Module({
-  imports: [...bullImports, ...commonImports],
+  imports: [...queueImports, ...commonImports],
   providers: [...common, { provide: IWorker, useValue: ImmichWorker.Microservices }, SchedulerRegistry],
 })
 export class MicroservicesModule extends BaseModule {}
 
 @Module({
-  imports: [...bullImports, ...commonImports],
+  imports: [...queueImports, ...commonImports],
   providers: [...common, ...commandsAndQuestions, SchedulerRegistry],
 })
 export class ImmichAdminModule implements OnModuleDestroy {

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { Insertable, Kysely, Updateable } from 'kysely';
 import { jsonObjectFrom } from 'kysely/helpers/postgres';
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { DateTime } from 'luxon';
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
@@ -8,6 +9,7 @@ import { DummyValue, GenerateSql } from 'src/decorators.js';
 import { DB } from 'src/schema/index.js';
 import { SessionTable } from 'src/schema/tables/session.table.js';
 import { asUuid } from 'src/utils/database.js';
+import { jsonObjectFrom } from 'src/utils/sql-json.js';
 
 @Injectable()
 export class SessionRepository {

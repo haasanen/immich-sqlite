@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { BROWSE_ONLY } from '#lib/fork.ts';
   import { shortcut } from '#lib/actions/shortcut.ts';
   import AlbumMap from '#lib/components/album-page/AlbumMap.svelte';
   import AssetSelectControlBar from '#lib/components/timeline/AssetSelectControlBar.svelte';
@@ -46,7 +47,9 @@
       return;
     }
 
-    handlePromiseError(fileUploadHandler({ files: value.files, albumId: album.id }));
+    if (!BROWSE_ONLY) {
+      handlePromiseError(fileUploadHandler({ files: value.files, albumId: album.id }));
+    }
     dragAndDropFilesStore.set({ isDragging: false, files: [] });
   });
 
@@ -119,7 +122,7 @@
       {#snippet trailing()}
         <ActionButton action={Cast} />
 
-        {#if sharedLink.allowUpload}
+        {#if !BROWSE_ONLY && sharedLink.allowUpload}
           <IconButton
             shape="round"
             color="secondary"

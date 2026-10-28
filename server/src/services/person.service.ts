@@ -39,7 +39,6 @@ import {
   QueueName,
   SourceType,
   SystemMetadataKey,
-  VectorIndex,
 } from 'src/enum.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
 import { PersonId } from 'src/repositories/person.repository.js';
@@ -556,6 +555,7 @@ export class PersonService extends BaseService {
 
       return JobStatus.Success;
     });
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
   }
 
   @OnJob({ name: JobName.FacialRecognition, queue: QueueName.FacialRecognition })

@@ -1,11 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import type { ExpressionBuilder, Insertable, Kysely, NotNull, Updateable } from 'kysely';
 import { jsonObjectFrom } from 'kysely/helpers/postgres';
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
 import { DummyValue, GenerateSql } from 'src/decorators.js';
 import { DB } from 'src/schema/index.js';
 import { PartnerTable } from 'src/schema/tables/partner.table.js';
+import { jsonObjectFrom } from 'src/utils/sql-json.js';
 
 export interface PartnerIds {
   sharedById: string;

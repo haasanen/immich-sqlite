@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { Pool, createPool } from 'generic-pool';
 import type { Insertable, Kysely } from 'kysely';
 import { jsonArrayFrom } from 'kysely/helpers/postgres';
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
 import { DummyValue, GenerateSql } from 'src/decorators.js';
@@ -12,6 +13,7 @@ import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { DB } from 'src/schema/index.js';
 import { PluginMethodTable } from 'src/schema/tables/plugin-method.table.js';
 import { PluginTable } from 'src/schema/tables/plugin.table.js';
+import { jsonArrayFrom } from 'src/utils/sql-json.js';
 
 type PluginMethod = { pluginKey: string; methodName: string };
 type PluginLoad = { key: string; label: string; wasmBytes: Buffer };

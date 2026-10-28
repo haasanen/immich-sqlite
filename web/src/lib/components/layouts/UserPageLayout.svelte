@@ -4,6 +4,7 @@
 
 <script lang="ts">
   import NavigationBar from '#lib/components/shared-components/navigation-bar/NavigationBar.svelte';
+  import { BROWSE_ONLY } from '#lib/fork.ts';
   import UserSidebar from '#lib/components/shared-components/side-bar/UserSidebar.svelte';
   import type { HeaderButtonActionItem } from '#lib/types.ts';
   import { openFileUploadDialog } from '#lib/utils/file-uploader.ts';
@@ -46,7 +47,7 @@
 
 <header>
   {#if !hideNavbar}
-    <NavigationBar onUploadClick={() => openFileUploadDialog()} />
+    <NavigationBar onUploadClick={BROWSE_ONLY ? undefined : () => openFileUploadDialog()} />
   {/if}
 </header>
 <div

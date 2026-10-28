@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Action } from '#lib/components/asset-viewer/actions/action.ts';
+  import { BROWSE_ONLY } from '#lib/fork.ts';
   import AssetSelectControlBar from '#lib/components/timeline/AssetSelectControlBar.svelte';
   import DownloadAction from '#lib/components/timeline/actions/DownloadAction.svelte';
   import RemoveFromSharedLink from '#lib/components/timeline/actions/RemoveFromSharedLinkAction.svelte';
@@ -39,7 +40,9 @@
       return;
     }
 
-    handlePromiseError(handleUploadAssets(value.files));
+    if (!BROWSE_ONLY) {
+      handlePromiseError(handleUploadAssets(value.files));
+    }
     dragAndDropFilesStore.set({ isDragging: false, files: [] });
   });
 
@@ -112,7 +115,7 @@
         {/snippet}
 
         {#snippet trailing()}
-          {#if sharedLink?.allowUpload}
+          {#if !BROWSE_ONLY && sharedLink?.allowUpload}
             <IconButton
               shape="round"
               color="secondary"
