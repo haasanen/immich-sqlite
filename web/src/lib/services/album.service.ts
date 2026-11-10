@@ -3,6 +3,7 @@ import type { TimelineAsset } from '#lib/managers/timeline-manager/types.ts';
 import AddUsersModal from '#lib/modals/AddUsersModal.svelte';
 import AlbumEditModal from '#lib/modals/AlbumEditModal.svelte';
 import AlbumOptionsModal from '#lib/modals/AlbumOptionsModal.svelte';
+import { BROWSE_ONLY } from '#lib/fork.ts';
 import SharedLinkCreateModal from '#lib/modals/SharedLinkCreateModal.svelte';
 import {
   addAssetsToAlbumsMutation,
@@ -144,6 +145,7 @@ export const getAlbumAssetsActions = ($t: MessageFormatter, album: AlbumResponse
     title: $t('select_from_computer'),
     description: $t('album_upload_assets'),
     icon: mdiUpload,
+    $if: () => !BROWSE_ONLY,
     onAction: () => void openFileUploadDialog({ albumId: album.id }),
   };
 
