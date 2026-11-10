@@ -1,5 +1,6 @@
 <script lang="ts">
   import { shortcut } from '#lib/actions/shortcut.ts';
+  import { authManager } from '#lib/managers/auth-manager.svelte.ts';
   import { assetMultiSelectManager } from '#lib/managers/asset-multi-select-manager.svelte.ts';
   import { executeMutation } from '#lib/queries/client.ts';
   import { removeSharedLinkAssetsMutation } from '#lib/queries/shared-link.query.ts';
@@ -34,15 +35,24 @@
       },
     });
   };
+
+  // Fork (public browse): <svelte:document> cannot nest in control flow, so the
+  // shortcut element stays at template root and its handler is guarded instead.
+  const onPublicShortcut = () => {
+    if (!authManager.publicBrowse) {
+      onAction();
+    }
+  };
 </script>
 
-<svelte:document use:shortcut={{ shortcut: { key: 'Delete' }, onShortcut: onAction }} />
-
-<IconButton
-  shape="round"
-  color="secondary"
-  variant="ghost"
-  aria-label={$t('remove_from_shared_link')}
-  onclick={onAction}
-  icon={mdiDeleteOutline}
-/>
+<svelte:document use:shortcut={{ shortcut: { key: 'Delete' }, onShortcut: onPublicShortcut }} />
+{#if !authManager.publicBrowse}
+  <IconButton
+    shape="round"
+    color="secondary"
+    variant="ghost"
+    aria-label={$t('remove_from_shared_link')}
+    onclick={onAction}
+    icon={mdiDeleteOutline}
+  />
+{/if}
