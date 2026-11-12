@@ -10,6 +10,7 @@
   import { Route } from '#lib/route.ts';
   import { AlbumFilter, albumViewSettings } from '#lib/stores/preferences.store.ts';
   import { createAlbumAndRedirect } from '#lib/utils/album-utils.ts';
+  import { authManager } from '#lib/managers/auth-manager.svelte.ts';
   import { t } from 'svelte-i18n';
   import type { PageData } from './$types';
   import AlbumsControls from './AlbumsControls.svelte';
@@ -59,7 +60,11 @@
     bind:albumGroupIds={albumGroups}
   >
     {#snippet empty()}
-      <EmptyPlaceholder text={$t('no_albums_message')} onClick={() => createAlbumAndRedirect()} class="mx-auto mt-10" />
+      <EmptyPlaceholder
+        text={$t('no_assets_message')}
+        onClick={authManager.publicBrowse ? undefined : () => createAlbumAndRedirect()}
+        class="mx-auto mt-10"
+      />
     {/snippet}
   </Albums>
 </UserPageLayout>
