@@ -43,6 +43,13 @@
       onAction();
     }
   };
+  import { authManager } from '$lib/managers/auth-manager.svelte';
+
+  const onPublicShortcut = () => {
+    if (!authManager.publicBrowse) {
+      handleSelect();
+    }
+  };
 </script>
 
 <svelte:document use:shortcut={{ shortcut: { key: 'Delete' }, onShortcut: onPublicShortcut }} />
