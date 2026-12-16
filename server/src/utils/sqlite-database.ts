@@ -504,7 +504,7 @@ export const createSqliteHandle = (filename: string): ImmichSqliteHandle => {
   };
 };
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 // Translate residual Postgres SQL idioms that survive into query text (casts
 // and interval arithmetic in raw sql fragments) into SQLite equivalents.
@@ -1334,6 +1334,21 @@ const splitStatements = (ddl: string): string[] => {
   return out;
 };
 
+// Fresh-install DDL is emitted without IF NOT EXISTS; rewrite it so a re-apply
+// against an existing database only creates the objects the older schema lacks
+// (schema upgrades are additive; column type changes need a table rebuild and
+// are not handled here — they require an explicit migration).
+const makeIdempotent = (stmt: string): string => {
+  const t = stmt.trimStart();
+  if (/^create table "/i.test(t)) return t.replace(/^create table "/i, 'create table if not exists "');
+  if (/^create unique index "/i.test(t))
+    return t.replace(/^create unique index "/i, 'create unique index if not exists "');
+  if (/^create index "/i.test(t)) return t.replace(/^create index "/i, 'create index if not exists "');
+  if (/^create view "/i.test(t)) return t.replace(/^create view "/i, 'create view if not exists "');
+  if (/^create trigger "/i.test(t)) return t.replace(/^create trigger "/i, 'create trigger if not exists "');
+  return stmt;
+};
+
 /** Apply the generated fresh-install schema through Kysely (idempotent). */
 export const bootstrapSqliteSchema = async <T>(db: Kysely<T>): Promise<boolean> => {
   const { rows } = await sql<{ user_version: number }>`pragma user_version`.execute(db);
@@ -1341,7 +1356,7 @@ export const bootstrapSqliteSchema = async <T>(db: Kysely<T>): Promise<boolean> 
   const statements = splitStatements(SCHEMA_SQLITE);
   await db.transaction().execute(async (trx) => {
     for (const stmt of statements) {
-      await sql.raw(stmt).execute(trx);
+      await sql.raw(makeIdempotent(stmt)).execute(trx);
     }
     await sql.raw(`pragma user_version = ${SCHEMA_VERSION}`).execute(trx);
   });

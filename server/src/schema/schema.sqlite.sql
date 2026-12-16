@@ -163,6 +163,7 @@ create table "asset" (
 );
 
 create index "asset_id_timeline_notDeleted_idx" on "asset" ("id") where visibility = 'timeline' AND "deletedAt" IS NULL;
+create index "asset_ownerId_updateId_idx" on "asset" ("ownerId", "updateId");
 create index "asset_id_stackId_idx" on "asset" ("id", "stackId");
 create index "asset_originalPath_libraryId_idx" on "asset" ("originalPath", "libraryId");
 create unique index "asset_ownerId_libraryId_checksum_idx" on "asset" ("ownerId", "libraryId", "checksum") where "libraryId" IS NOT NULL;
@@ -291,6 +292,7 @@ create index "asset_face_personGroupId_ownerId_assetId_timeline_idx" on "asset_f
 create index "asset_face_personGroupId_assetId_idx" on "asset_face" ("personGroupId", "assetId");
 create index "asset_face_personGroupId_assetId_notDeleted_isVisible_idx" on "asset_face" ("personGroupId", "assetId") where "deletedAt" IS NULL AND "isVisible" IS TRUE;
 create index "asset_face_assetId_personGroupId_idx" on "asset_face" ("assetId", "personGroupId");
+create index "asset_face_updateId_idx" on "asset_face" ("updateId");
 
 create table "asset_face_audit" (
   "id" text primary key default (uuidv7()),
@@ -417,6 +419,19 @@ create table "asset_video" (
   "pixelFormat" text not null,
   constraint "asset_video_assetId_fkey" foreign key ("assetId") references "asset" ("id") on delete CASCADE
 );
+
+create table "auth_challenge" (
+  "id" text primary key default (uuidv7()),
+  "type" text not null,
+  "challenge" text not null unique,
+  "userId" text,
+  "createdAt" text not null default (now_iso()),
+  "expiresAt" text not null,
+  constraint "auth_challenge_userId_fkey" foreign key ("userId") references "user" ("id") on delete CASCADE on update CASCADE,
+  constraint "auth_challenge_challenge_uq" unique ("challenge")
+);
+
+create index "auth_challenge_userId_idx" on "auth_challenge" ("userId");
 
 create table "cluster_group" (
   "id" text primary key default (uuidv7()),
@@ -624,6 +639,27 @@ create table "partner_audit" (
 create index "partner_audit_sharedById_idx" on "partner_audit" ("sharedById");
 create index "partner_audit_sharedWithId_idx" on "partner_audit" ("sharedWithId");
 create index "partner_audit_deletedAt_idx" on "partner_audit" ("deletedAt");
+
+create table "passkey" (
+  "id" text primary key default (uuidv7()),
+  "name" text,
+  "credentialId" text not null unique,
+  "publicKey" blob not null,
+  "counter" integer not null default 0,
+  "transports" text not null,
+  "backedUp" integer not null default 0,
+  "deviceType" text not null,
+  "userId" text not null,
+  "createdAt" text not null default (now_iso()),
+  "updatedAt" text not null default (now_iso()),
+  "usedAt" text,
+  "updateId" text not null default (uuidv7()),
+  constraint "passkey_userId_fkey" foreign key ("userId") references "user" ("id") on delete CASCADE on update CASCADE,
+  constraint "passkey_credentialId_uq" unique ("credentialId")
+);
+
+create index "passkey_userId_idx" on "passkey" ("userId");
+create index "passkey_updateId_idx" on "passkey" ("updateId");
 
 create table "person" (
   "ownerId" text,
@@ -833,6 +869,7 @@ create table "stack" (
   constraint "stack_ownerId_fkey" foreign key ("ownerId") references "user" ("id") on delete CASCADE on update CASCADE
 );
 
+create index "stack_updateId_idx" on "stack" ("updateId");
 create index "stack_primaryAssetId_idx" on "stack" ("primaryAssetId");
 create index "stack_ownerId_idx" on "stack" ("ownerId");
 
@@ -1004,6 +1041,7 @@ create table "workflow" (
 );
 
 create index "workflow_ownerId_idx" on "workflow" ("ownerId");
+create index "workflow_updateId_idx" on "workflow" ("updateId");
 
 create table "workflow_log" (
   "id" text primary key default (uuidv7()),
@@ -1144,6 +1182,9 @@ create trigger "partner_partner_delete_audit_delete" after delete on "partner" f
 end;
 create trigger "partner_updated_at_update" after update on "partner" for each row when new."updatedAt" is old."updatedAt" begin
   update "partner" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "partner"."sharedById" = new."sharedById" and "partner"."sharedWithId" = new."sharedWithId";
+end;
+create trigger "passkey_updated_at_update" after update on "passkey" for each row when new."updatedAt" is old."updatedAt" begin
+  update "passkey" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "passkey"."id" = new."id";
 end;
 create trigger "person_person_delete_shares_delete" after delete on "person" for each row begin
   delete from "person_user" where "person_user"."personGroupId" = old."personGroupId" and "person_user"."sharedWithId" = old."ownerId";
