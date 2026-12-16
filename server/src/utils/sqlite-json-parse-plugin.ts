@@ -34,7 +34,10 @@ const reviver = (key: string, value: unknown): unknown => {
 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  // kysely's check: only Object-constructed values are rebuilt; Date/Buffer/
+  // class instances must pass through untouched (a rebuilt Date would lose
+  // its value -- caught by medium activity/user specs on 2026-12-16).
+  return typeof value === 'object' && value !== null && value.constructor === Object;
 }
 
 const parseString = (str: string, jsonPath: string): unknown => {

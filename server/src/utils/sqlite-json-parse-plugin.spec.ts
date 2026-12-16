@@ -41,6 +41,16 @@ describe(LenientParseJSONResultsPlugin.name, () => {
     }
   });
 
+  it('passes non-plain objects (Date, Buffer) through untouched', async () => {
+    const now = new Date('2026-12-16T20:00:00.000Z');
+    const buf = Buffer.from('payload');
+    const [row] = await transform([{ createdAt: now, blob: buf }]);
+    const r = row as { createdAt: Date; blob: Buffer };
+    expect(r.createdAt).toBeInstanceOf(Date);
+    expect(r.createdAt.toISOString()).toBe('2026-12-16T20:00:00.000Z');
+    expect(r.blob).toBeInstanceOf(Buffer);
+  });
+
   it('skips prototype-pollution keys', async () => {
     const [row] = await transform([{ v: '{"__proto__":{"polluted":1},"ok":1}' }]);
     expect((row as Record<string, Record<string, unknown>>).v.ok).toBe(1);
