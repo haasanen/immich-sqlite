@@ -151,7 +151,7 @@ class AssetAccess {
     }
 
     return this.db
-      .with('target', (qb) => qb.selectNoFrom(sql`array[${sql.join([...assetIds])}]::uuid[]`.as('ids')))
+      .with('target', (qb) => qb.selectNoFrom(sql`${[...assetIds]}::uuid[]`.as('ids')))
       .selectFrom('album')
       .innerJoin('album_asset as albumAssets', 'album.id', 'albumAssets.albumId')
       .innerJoin('asset', (join) =>
@@ -236,7 +236,7 @@ class AssetAccess {
     }
 
     return this.db
-      .with('target', (qb) => qb.selectNoFrom(sql<string[]>`array[${sql.join([...assetIds])}]::uuid[]`.as('ids')))
+      .with('target', (qb) => qb.selectNoFrom(sql<string[]>`${[...assetIds]}::uuid[]`.as('ids')))
       .with('link', (qb) =>
         qb
           .selectFrom('shared_link')

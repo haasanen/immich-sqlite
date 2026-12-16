@@ -686,3 +686,26 @@ describe('getAssetIdByCity (Postgres distinct-on rewrite)', () => {
     }
   });
 });
+
+describe('filterNewExternalAssetPaths (SQLite function-arg limit)', () => {
+  it('accepts far more paths than the better-sqlite3 function-arg ceiling (fails at ~2000)', async () => {
+    const { ctx, sut } = setup();
+    const library = await newExternalLibrary(ctx);
+    const paths = Array.from({ length: 2500 }, (_, i) => `/bulk/${i}.jpg`);
+    const newPaths = await sut.filterNewExternalAssetPaths(library.id, paths);
+    expect(newPaths.sort()).toEqual(paths.sort());
+  });
+
+  it('excludes paths that already exist as external assets of the library', async () => {
+    const { ctx, sut } = setup();
+    const library = await newExternalLibrary(ctx);
+    await ctx.newAsset({
+      ownerId: library.ownerId,
+      libraryId: library.id,
+      isExternal: true,
+      originalPath: '/bulk/7.jpg',
+    });
+    const found = await sut.filterNewExternalAssetPaths(library.id, ['/bulk/7.jpg', '/bulk/999.jpg']);
+    expect(found).toEqual(['/bulk/999.jpg']);
+  });
+});

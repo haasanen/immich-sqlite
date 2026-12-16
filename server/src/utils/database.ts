@@ -227,7 +227,11 @@ export const asUuid = (id: string | Expression<string>) => sql<string>`${id}`;
 
 export const anyUuid = (ids: string[]) => sql<string>`any(${JSON.stringify(ids)})`;
 
-export const unnest = (array: string[]) => sql<Record<string, string>>`unnest(array[${sql.join(array)}]::text[])`;
+// Bind the whole list as ONE param: SQLite caps function arguments at 100
+// (SQLITE_MAX_FUNCTION_ARG), so the old inline `array[$1,$2,...]` expansion
+// died with 'too many arguments on function json_array' on scans >100 paths.
+// The driver normalizes array params to JSON; pg_array_json consumes it.
+export const unnest = (array: string[]) => sql<Record<string, string>>`unnest(${array}::text[])`;
 
 export const removeUndefinedKeys = <T extends object>(update: T, template: unknown) => {
   for (const key in update) {
