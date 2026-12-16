@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { trim } from 'lodash-es';
 import { InjectKysely } from 'nestjs-kysely';
 import { DummyValue, GenerateSql } from 'src/decorators.js';
@@ -34,22 +34,25 @@ export class ViewRepository {
     const directory = trim(partialPath, '/');
     const prefix = escapeLikePattern(directory ? `/${directory}/` : '/');
 
-    return this.db
-      .selectFrom('asset')
-      .selectAll('asset')
-      .$call(withExif)
-      .where('ownerId', '=', asUuid(userId))
-      .where('visibility', '=', AssetVisibility.Timeline)
-      .where('deletedAt', 'is', null)
-      .where('fileCreatedAt', 'is not', null)
-      .where('fileModifiedAt', 'is not', null)
-      .where('localDateTime', 'is not', null)
-      .where('originalPath', 'like', `${prefix}%`)
-      .where('originalPath', 'not like', `${prefix}%/%`)
-      .orderBy(
-        (eb) => eb.fn('regexp_replace', ['asset.originalPath', eb.val('.*/(.+)'), eb.val(String.raw`\1`)]),
-        'asc',
-      )
-      .execute();
+    return (
+      this.db
+        .selectFrom('asset')
+        .selectAll('asset')
+        .$call(withExif)
+        .where('ownerId', '=', asUuid(userId))
+        .where('visibility', '=', AssetVisibility.Timeline)
+        .where('deletedAt', 'is', null)
+        .where('fileCreatedAt', 'is not', null)
+        .where('fileModifiedAt', 'is not', null)
+        .where('localDateTime', 'is not', null)
+        // SQLite: LIKE has no default escape character; escapeLikePattern emits backslash escapes
+        .where(sql<boolean>`"asset"."originalPath" like ${`${prefix}%`} escape '\\'`)
+        .where(sql<boolean>`"asset"."originalPath" not like ${`${prefix}%/%`} escape '\\'`)
+        .orderBy(
+          (eb) => eb.fn('regexp_replace', ['asset.originalPath', eb.val('.*/(.+)'), eb.val(String.raw`\1`)]),
+          'asc',
+        )
+        .execute()
+    );
   }
 }

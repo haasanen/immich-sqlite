@@ -3,16 +3,16 @@ import { DB } from 'src/schema/index.js';
 import { getKyselyDB } from 'test/utils.js';
 
 /**
- * Regression for the h4/h6 CI session-death bug: all SQLite "connections" share
- * one synchronous better-sqlite3 handle, and the shim emulates transaction
- * nesting with LIFO savepoints. If two top-level db.transaction() calls
- * interleave, commit/rollback release the WRONG savepoint and one flow's writes
- * silently vanish (observed as a freshly-created session row disappearing ->
- * "Invalid user token"). createSqliteKysely() must keep top-level
- * transactions mutually exclusive while a transaction re-entered from inside
- * another transaction's callback runs as a savepoint (no deadlock, isolated
- * rollback).
- */
+Regression for the h4/h6 CI session-death bug: all SQLite "connections" share
+one synchronous better-sqlite3 handle, and the shim emulates transaction
+nesting with LIFO savepoints. If two top-level db.transaction() calls
+interleave, commit/rollback release the WRONG savepoint and one flow's writes
+silently vanish (observed as a freshly-created session row disappearing ->
+"Invalid user token"). createSqliteKysely() must keep top-level
+transactions mutually exclusive while a transaction re-entered from inside
+another transaction's callback runs as a savepoint (no deadlock, isolated
+rollback).
+*/
 const insertKey = (db: Kysely<DB> | { execute: never }, key: string) =>
   sql`insert into system_metadata (key, value) values (${key}, '"x"')`.execute(db as never);
 

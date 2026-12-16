@@ -8,7 +8,6 @@ import {
   type SelectQueryBuilder,
   type Selectable,
   type SqlBool,
-  UpdateResult,
   type Updateable,
 } from 'kysely';
 import { isEmpty, isUndefined, omitBy } from 'lodash-es';
@@ -893,7 +892,6 @@ export class AssetRepository {
   })
   async getTimeBucket(timeBucket: string, options: TimeBucketOptions, auth: AuthDto) {
     const order = options.order ?? 'desc';
-    const bucket = timeBucket.replace(/^[+-]/, '');
     const query = this.db
       .with('cte', (qb) =>
         qb
@@ -952,12 +950,12 @@ export class AssetRepository {
               .where(
                 'asset.createdAt',
                 '>=',
-                sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${timeBucket.replace(/^[+-]/, '').slice(0, 10)})`,
+                sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${timeBucket.replace(/^[+-]/, '').slice(0, 10)})` as never,
               )
               .where(
                 'asset.createdAt',
                 '<',
-                sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${timeBucket.replace(/^[+-]/, '').slice(0, 10)}, '+1 month')`,
+                sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${timeBucket.replace(/^[+-]/, '').slice(0, 10)}, '+1 month')` as never,
               ),
           )
           .$if(options.orderBy !== AssetOrderBy.CreatedAt, (qb) =>
@@ -1162,32 +1160,38 @@ export class AssetRepository {
 
   @GenerateSql({ params: [DummyValue.UUID, () => true] })
   detectOfflineExternalAssets(libraryId: string, isInLibrary: (originalPath: string) => boolean): Promise<number> {
-    // read and write on one connection, so concurrent library scans can't deadlock on the pool
+    // read and write on one connection, so concurrent library scans can't deadlock on the pool.
+    // SQLite has no server-side cursors (upstream's DECLARE/FETCH is Postgres-only), so the
+    // same streaming semantics are achieved with keyset pagination on the primary key: bounded
+    // memory, stable total order, and rows updated in this pass are never revisited.
     return this.db.transaction().execute(async (trx) => {
-      const query = trx
-        .selectFrom('asset')
-        .select(['asset.id', 'asset.originalPath'])
-        .where('asset.libraryId', '=', asUuid(libraryId))
-        .where('asset.isOffline', '=', false)
-        .where('asset.isExternal', '=', true);
-      await sql`declare offline_check no scroll cursor for ${query}`.execute(trx);
-
-      const fetchBatch = async () => {
-        const { rows } = await sql<{ id: string; originalPath: string }>`
-          fetch ${sql.lit(JOBS_LIBRARY_PAGINATION_SIZE)} from offline_check
-        `.execute(trx);
-        return rows;
-      };
-
       const deletedAt = new Date();
       let count = 0;
-      for (let rows = await fetchBatch(); rows.length > 0; rows = await fetchBatch()) {
+      let lastId = '';
+
+      for (;;) {
+        const rows = await trx
+          .selectFrom('asset')
+          .select(['asset.id', 'asset.originalPath'])
+          .where('asset.libraryId', '=', asUuid(libraryId))
+          .where('asset.isOffline', '=', false)
+          .where('asset.isExternal', '=', true)
+          .where('asset.id', '>', asUuid(lastId))
+          .orderBy('asset.id', 'asc')
+          .limit(JOBS_LIBRARY_PAGINATION_SIZE)
+          .execute();
+
+        if (rows.length === 0) {
+          break;
+        }
+        lastId = rows.at(-1)!.id;
+
         const ids = rows.filter(({ originalPath }) => !isInLibrary(originalPath)).map(({ id }) => id);
         if (ids.length === 0) {
           continue;
         }
 
-        // a concurrent check of the same library may have offlined these rows after the cursor was declared
+        // a concurrent check of the same library may have offlined these rows before this pass
         const { numUpdatedRows } = await trx
           .updateTable('asset')
           .set({ isOffline: true, deletedAt })

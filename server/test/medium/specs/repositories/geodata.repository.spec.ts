@@ -1,9 +1,8 @@
 import { Kysely } from 'kysely';
-import type { MapDB } from 'src/repositories/map.repository.js';
 import { SystemMetadataKey } from 'src/enum.js';
 import { ConfigRepository } from 'src/repositories/config.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
-import { MapRepository } from 'src/repositories/map.repository.js';
+import { MapRepository, type MapDB } from 'src/repositories/map.repository.js';
 import { SearchRepository } from 'src/repositories/search.repository.js';
 import { SystemMetadataRepository } from 'src/repositories/system-metadata.repository.js';
 import { DB } from 'src/schema/index.js';
@@ -17,8 +16,8 @@ process.env.IMMICH_BUILD_DATA = 'test/resources/geodata-fixture';
 
 let defaultDatabase: Kysely<DB>;
 
-const setup = (db?: Kysely<DB>) => {
-  const database = db || defaultDatabase;
+const setup = () => {
+  const database = defaultDatabase;
   const { ctx } = newMediumService(BaseService, {
     database,
     real: [],

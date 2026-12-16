@@ -2,7 +2,6 @@ import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { DateTime } from 'luxon';
 import path, { basename } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import type { ArgOf } from 'src/repositories/event.repository.js';
 import { serverVersion } from 'src/constants.js';
 import { StorageCore } from 'src/cores/storage.core.js';
 import { OnEvent, OnJob } from 'src/decorators.js';
@@ -12,6 +11,7 @@ import { MaintenanceHealthRepository } from 'src/maintenance/maintenance-health.
 import { ConfigRepository } from 'src/repositories/config.repository.js';
 import { CronRepository } from 'src/repositories/cron.repository.js';
 import { DatabaseRepository } from 'src/repositories/database.repository.js';
+import type { ArgOf } from 'src/repositories/event.repository.js';
 import { JobRepository } from 'src/repositories/job.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { ProcessRepository } from 'src/repositories/process.repository.js';
@@ -108,7 +108,7 @@ export class DatabaseBackupService {
   // 3.4.x callers (yucca/futo hooks, maintenance-worker) pass an AbortSignal;
   // the SQLite VACUUM INTO snapshot is atomic and in-process, so the signal is
   // accepted for interface parity and has nothing to cancel.
-  async createDatabaseBackup(filenamePrefix: string = '', signal?: AbortSignal): Promise<string> {
+  async createDatabaseBackup(_filenamePrefix: string = '', _signal?: AbortSignal): Promise<string> {
     return await this.createSqliteDatabaseBackup();
   }
 

@@ -1,13 +1,12 @@
-import Sqlite from 'better-sqlite3';
+import Sqlite, { type Database } from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import type { Database } from 'better-sqlite3';
 
 /**
- * Embedded job queue replacing BullMQ (Redis). Same public surface as consumed
- * by JobRepository: add/addBulk/pause/resume/drain/clean/getJobCounts/getJobs/
- * getJob/remove/getActiveCount/isPaused + a worker with adjustable concurrency.
- * Durable state lives in a local SQLite file; queue is single-process by design.
- */
+Embedded job queue replacing BullMQ (Redis). Same public surface as consumed
+by JobRepository: add/addBulk/pause/resume/drain/clean/getJobCounts/getJobs/
+getJob/remove/getActiveCount/isPaused + a worker with adjustable concurrency.
+Durable state lives in a local SQLite file; queue is single-process by design.
+*/
 
 export enum LocalJobStatus {
   Waiting = 'waiting',

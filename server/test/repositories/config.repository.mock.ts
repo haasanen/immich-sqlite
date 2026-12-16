@@ -1,5 +1,5 @@
 import { Mocked, vitest } from 'vitest';
-import { DatabaseExtension, ImmichEnvironment, ImmichWorker, LogFormat } from 'src/enum.js';
+import { ImmichEnvironment, ImmichWorker, LogFormat } from 'src/enum.js';
 import { ConfigRepository, EnvData } from 'src/repositories/config.repository.js';
 import type { RepositoryInterface } from 'src/types.js';
 

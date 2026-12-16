@@ -1,11 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import {
+  sql,
   type Kysely,
   type OrderByDirection,
   type Selectable,
   type ShallowDehydrateObject,
   type SqlBool,
-  sql,
 } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import z from 'zod';
@@ -28,7 +28,7 @@ import {
   withExifInner,
   withSearchOrder,
 } from 'src/utils/database.js';
-import { type PaginationOptions, paginationHelper } from 'src/utils/pagination.js';
+import { paginationHelper, type PaginationOptions } from 'src/utils/pagination.js';
 import { unaccentFold } from 'src/utils/sqlite-database.js';
 
 export interface SearchAssetIdOptions {

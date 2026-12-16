@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import type { ExpressionBuilder, Insertable, Kysely, NotNull, Updateable } from 'kysely';
-import { jsonObjectFrom } from 'kysely/helpers/postgres';
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
 import { DummyValue, GenerateSql } from 'src/decorators.js';

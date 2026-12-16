@@ -253,10 +253,10 @@ export class AuthService extends BaseService {
   }
 
   /**
-   * Fork feature (src/utils/public-browse.ts): serve anonymous read requests
-   * as the library owner so the web root opens straight into the gallery.
-   * Returns null to keep the 401 whenever the request is not eligible.
-   */
+  Fork feature (src/utils/public-browse.ts): serve anonymous read requests
+  as the library owner so the web root opens straight into the gallery.
+  Returns null to keep the 401 whenever the request is not eligible.
+  */
   private async tryPublicBrowse(
     { headers, queryParams }: { headers: IncomingHttpHeaders; queryParams: Record<string, string> },
     metadata: ValidateRequest['metadata'],

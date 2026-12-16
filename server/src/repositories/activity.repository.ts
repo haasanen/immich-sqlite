@@ -1,8 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { sql, type Insertable, type Kysely, type NotNull } from 'kysely';
-import { jsonObjectFrom } from 'kysely/helpers/postgres';
+import { sql, type Insertable, type Kysely, type NotNull, type ShallowDehydrateObject } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
-import { type User, columns } from 'src/database.js';
+import { columns, type User } from 'src/database.js';
 import { DummyValue, GenerateSql } from 'src/decorators.js';
 import { AssetVisibility } from 'src/enum.js';
 import { DB } from 'src/schema/index.js';

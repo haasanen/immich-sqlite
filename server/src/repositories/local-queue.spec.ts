@@ -8,8 +8,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 describe('LocalQueue', () => {
   const open: { queue?: LocalQueue; workers: LocalWorker[] } = { workers: [] };
 
-  function makeQueue(name = 'test') {
-    open.queue = new LocalQueue(name, {
+  function makeQueue() {
+    open.queue = new LocalQueue('test', {
       dbPath: ':memory:',
       defaultJobOptions: { removeOnComplete: true, removeOnFail: false },
     });

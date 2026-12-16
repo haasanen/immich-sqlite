@@ -1,10 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { coerce, eq, gt, lt, satisfies } from 'semver';
-import { EXTENSION_NAMES, ErrorMessages, VECTOR_EXTENSIONS } from 'src/constants.js';
 import { OnEvent } from 'src/decorators.js';
 import { BootstrapEventPriority, DatabaseLock } from 'src/enum.js';
 import { BaseService } from 'src/services/base.service.js';
-import type { VectorExtension } from 'src/types.js';
 
 @Injectable()
 export class DatabaseService extends BaseService {

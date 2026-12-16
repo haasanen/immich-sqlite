@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
+  sql,
   type ExpressionBuilder,
   type Insertable,
   type Kysely,
@@ -7,7 +8,6 @@ import {
   type Selectable,
   type ShallowDehydrateObject,
   type Updateable,
-  sql,
 } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
@@ -199,8 +199,16 @@ export class AlbumRepository {
         .$call(withDefaultVisibility)
         .innerJoin('album_asset', 'album_asset.assetId', 'asset.id')
         .select('album_asset.albumId as albumId')
-        .select((eb) => eb.fn.min(sql<Date>`("asset"."localDateTime" AT TIME ZONE 'UTC'::text)::date`).as('startDate'))
-        .select((eb) => eb.fn.max(sql<Date>`("asset"."localDateTime" AT TIME ZONE 'UTC'::text)::date`).as('endDate'))
+        .select((eb) =>
+          eb.fn
+            .min(sql<Date>`strftime('%Y-%m-%dT%H:%M:%fZ', ("asset"."localDateTime" AT TIME ZONE 'UTC'::text)::date)`)
+            .as('startDate'),
+        )
+        .select((eb) =>
+          eb.fn
+            .max(sql<Date>`strftime('%Y-%m-%dT%H:%M:%fZ', ("asset"."localDateTime" AT TIME ZONE 'UTC'::text)::date)`)
+            .as('endDate'),
+        )
         // lastModifiedAssetTimestamp is only used in mobile app, please remove if not need
         .select((eb) => eb.fn.max('asset.updatedAt').as('lastModifiedAssetTimestamp'))
         .select((eb) => sql<number>`${eb.fn.count('asset.id')}::int`.as('assetCount'))
@@ -292,12 +300,12 @@ export class AlbumRepository {
   }
 
   /**
-   * Get asset IDs for the given album ID.
-   *
-   * @param albumId Album ID to get asset IDs for.
-   * @param assetIds Optional list of asset IDs to filter on.
-   * @returns Set of Asset IDs for the given album ID.
-   */
+  Get asset IDs for the given album ID.
+  
+  @param albumId Album ID to get asset IDs for.
+  @param assetIds Optional list of asset IDs to filter on.
+  @returns Set of Asset IDs for the given album ID.
+  */
   @GenerateSql({ params: [DummyValue.UUID, [DummyValue.UUID]] })
   @ChunkedSet({ paramIndex: 1 })
   async getAssetIds(albumId: string, assetIds: string[]): Promise<Set<string>> {
@@ -415,13 +423,13 @@ export class AlbumRepository {
   }
 
   /**
-   * Makes sure all thumbnails for albums are updated by:
-   * - Removing thumbnails from albums without assets
-   * - Removing references of thumbnails to assets outside the album
-   * - Setting a thumbnail when none is set and the album contains assets
-   *
-   * @returns Amount of updated album thumbnails or undefined when unknown
-   */
+  Makes sure all thumbnails for albums are updated by:
+  - Removing thumbnails from albums without assets
+  - Removing references of thumbnails to assets outside the album
+  - Setting a thumbnail when none is set and the album contains assets
+  
+  @returns Amount of updated album thumbnails or undefined when unknown
+  */
   async updateThumbnails(): Promise<number | undefined> {
     // Subquery for getting a new thumbnail.
 
@@ -466,9 +474,9 @@ export class AlbumRepository {
   }
 
   /**
-   * Get per-user asset contribution counts for a single album.
-   * Excludes deleted assets, orders by count desc.
-   */
+  Get per-user asset contribution counts for a single album.
+  Excludes deleted assets, orders by count desc.
+  */
   @GenerateSql({ params: [DummyValue.UUID] })
   getContributorCounts(id: string) {
     return this.db
