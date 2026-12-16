@@ -1,8 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ModuleRef, Reflector } from '@nestjs/core';
-import { JobType, JobsOptions, Queue, Worker } from 'bullmq';
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { setTimeout } from 'node:timers/promises';
+import type { JobCounts, JobItem, JobOf } from 'src/types.js';
 import { JobConfig } from 'src/decorators.js';
 import { QueueJobResponseDto, QueueJobSearchDto } from 'src/dtos/queue.dto.js';
 import { ImmichWorker, JobName, JobStatus, MetadataKey, QueueCleanType, QueueJobStatus, QueueName } from 'src/enum.js';
@@ -15,7 +14,6 @@ import {
 } from 'src/repositories/local-queue.js';
 import { getQueueToken } from 'src/repositories/local-queue.module.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
-import type { JobCounts, JobItem, JobOf } from 'src/types.js';
 import { ImmichStartupError, getKeyByValue, getMethodNames } from 'src/utils/misc.js';
 
 type JobMapItem = {
@@ -192,6 +190,7 @@ export class JobRepository {
       'failed',
       'delayed',
       'waiting',
+      'paused',
     ) as unknown as Promise<JobCounts>;
   }
 
@@ -250,18 +249,14 @@ export class JobRepository {
     }
   }
 
-  async searchJobs(name: QueueName, dto: QueueJobSearchDto): Promise<QueueJobResponseDto[]> {
-    const items = new Set<QueueJobStatus>(dto.status ?? Object.values(QueueJobStatus));
-    if (items.delete(QueueJobStatus.Paused)) {
-      items.add(QueueJobStatus.Waiting);
-    }
-
-    const jobs = await this.getQueue(name).getJobs([...items] as JobType[], 0, 1000);
-    return jobs.map((job) => {
-      const { id, name, timestamp, data } = job;
-      return { id, name: name as JobName, timestamp, data };
-    });
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
+  searchJobs(name: QueueName, dto: QueueJobSearchDto): Promise<QueueJobResponseDto[]> {
+    const jobs = this.getQueue(name).getJobs(dto.status ?? Object.values(QueueJobStatus), 0, 1000);
+    return Promise.resolve(
+      jobs.map((job) => {
+        const { id, name, timestamp, data } = job;
+        return { id, name: name as JobName, timestamp, data };
+      }),
+    );
   }
 
   private getJobOptions(item: JobItem): JobsOptions | null {

@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { Body, Container, Font, Head, Hr, Html, Img, Link, Preview, Section, Tailwind, Text } from 'react-email';
 // @ts-expect-error
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import tailwindPresetEmail from 'tailwindcss-preset-email';
 import { ImmichFooter } from 'src/emails/components/footer.template.js';
 

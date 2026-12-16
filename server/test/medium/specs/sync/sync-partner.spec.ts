@@ -80,7 +80,6 @@ describe(SyncEntityType.PartnerV1, () => {
     const response = await ctx.syncStream(auth, [SyncRequestType.PartnersV1]);
     expect(response).toHaveLength(3);
     expect(response).toEqual(
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
       expect.arrayContaining([
         {
           ack: expect.any(String),
@@ -103,7 +102,6 @@ describe(SyncEntityType.PartnerV1, () => {
         expect.objectContaining({ type: SyncEntityType.SyncCompleteV1 }),
       ]),
     );
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 
     await ctx.syncAckAll(auth, response);
     await ctx.assertSyncIsComplete(auth, [SyncRequestType.PartnersV1]);

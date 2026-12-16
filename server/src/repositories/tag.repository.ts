@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import type { InsertQueryBuilder, Insertable, Kysely, QueryCreator, Selectable, Updateable } from 'kysely';
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
 import { Chunked, ChunkedSet, DummyValue, GenerateSql } from 'src/decorators.js';

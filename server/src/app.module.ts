@@ -1,26 +1,19 @@
-import { OrchestrationApiModule, controllers as futoBackupsControllers } from '@futo-org/backups-orchestrator-api';
-import { BullModule } from '@nestjs/bullmq';
-import { Inject, Module, OnModuleDestroy, OnModuleInit, applyDecorators, forwardRef } from '@nestjs/common';
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
+import { DynamicModule, Inject, Module, OnApplicationShutdown, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { ScheduleModule, SchedulerRegistry } from '@nestjs/schedule';
-import { ApiExcludeController } from '@nestjs/swagger';
 import { ClsModule } from 'nestjs-cls';
 import { OpenTelemetryModule } from 'nestjs-otel';
 import { ZodSerializerInterceptor, ZodValidationPipe } from 'nestjs-zod';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { commandsAndQuestions } from 'src/commands/index.js';
 import { IWorker } from 'src/constants.js';
 import { controllers } from 'src/controllers/index.js';
-import { ImmichEnvironment, ImmichWorker } from 'src/enum.js';
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
+import { ImmichWorker, QueueName } from 'src/enum.js';
 import { MaintenanceAuthGuard } from 'src/maintenance/maintenance-auth.guard.js';
 import { MaintenanceHealthRepository } from 'src/maintenance/maintenance-health.repository.js';
 import { MaintenanceWebsocketRepository } from 'src/maintenance/maintenance-websocket.repository.js';
 import { MaintenanceWorkerController } from 'src/maintenance/maintenance-worker.controller.js';
 import { MaintenanceWorkerService } from 'src/maintenance/maintenance-worker.service.js';
-import { AuthGuard, Authenticated } from 'src/middleware/auth.guard.js';
+import { AuthGuard } from 'src/middleware/auth.guard.js';
 import { ErrorInterceptor } from 'src/middleware/error.interceptor.js';
 import { FileUploadInterceptor } from 'src/middleware/file-upload.interceptor.js';
 import { GlobalExceptionFilter } from 'src/middleware/global-exception.filter.js';
@@ -46,7 +39,6 @@ import { services } from 'src/services/index.js';
 import { QueueService } from 'src/services/queue.service.js';
 import { createSqliteKysely } from 'src/utils/database.js';
 import { configureUserAgent } from 'src/utils/fetch.js';
-import { detectMediaLocation, getBackupsStatePath } from 'src/utils/storage.js';
 
 const common = [...repositories, ...services, GlobalExceptionFilter];
 
@@ -61,16 +53,7 @@ const commonMiddleware = [
 const apiMiddleware = [FileUploadInterceptor, ...commonMiddleware, { provide: APP_GUARD, useClass: AuthGuard }];
 
 const configRepository = new ConfigRepository();
-const { bull, cls, database, environment, otel, storage } = configRepository.getEnv();
-
-const isFutoBackupsDevelopmentMode = environment !== ImmichEnvironment.Production;
-const futoBackupsStatePath = getBackupsStatePath(storage.mediaLocation);
-const futoBackupsCachePath = join(detectMediaLocation(storage.mediaLocation, existsSync), 'restic-cache');
-
-for (const controller of futoBackupsControllers) {
-  applyDecorators(Authenticated({ admin: true }), ApiExcludeController())(controller);
-}
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
+const { cls, database, otel } = configRepository.getEnv();
 
 // FORK: replaces nestjs-kysely KyselyModule.forRoot with the identical global
 // provider (token 'KyselyModuleConnectionToken'), but the client is built by
@@ -151,57 +134,14 @@ export class BaseModule implements OnModuleInit, OnModuleDestroy {
 }
 
 @Module({
-  imports: [
-    ...bullImports,
-    ...commonImports,
-    ScheduleModule.forRoot(),
-    OrchestrationApiModule.forRootAsync({
-      imports: [forwardRef(() => ApiModule)],
-      inject: [AuthService],
-      useFactory: (authService: AuthService) => ({
-        dialect: getKyselyConfig(database.config).dialect,
-        statePath: futoBackupsStatePath,
-        cachePath: futoBackupsCachePath,
-        requireWsAuth: true,
-        requireLock: true,
-        developmentMode: isFutoBackupsDevelopmentMode,
-        authenticate: (client) =>
-          authService.authenticate({
-            headers: client.request.headers,
-            queryParams: {},
-            metadata: { adminRoute: true, sharedLinkRoute: false, uri: '/api/futo-backups/socket.io' },
-          }),
-      }),
-    }),
-  ],
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
+  imports: [...queueImports, ...commonImports, ScheduleModule.forRoot()],
   controllers: [...controllers],
   providers: [...common, ...apiMiddleware, { provide: IWorker, useValue: ImmichWorker.Api }],
-  exports: [AuthService, WebsocketRepository],
 })
 export class ApiModule extends BaseModule {}
 
 @Module({
-  imports: [
-    ...commonImports,
-    OrchestrationApiModule.forRootAsync({
-      imports: [forwardRef(() => MaintenanceModule)],
-      inject: [MaintenanceWorkerService],
-      useFactory: (maintenanceWorkerService: MaintenanceWorkerService) => ({
-        dialect: getKyselyConfig(database.config).dialect,
-        statePath: futoBackupsStatePath,
-        cachePath: futoBackupsCachePath,
-        externalBaseUrl: 'https://my.immich.app',
-        requireWsAuth: true,
-        requireLock: true,
-        developmentMode: isFutoBackupsDevelopmentMode,
-        authenticate: async (client) => {
-          await maintenanceWorkerService.authenticate(client.request.headers);
-          return { user: { isAdmin: true } };
-        },
-      }),
-    }),
-  ],
+  imports: [...commonImports],
   controllers: [MaintenanceWorkerController],
   providers: [
     ConfigRepository,
@@ -220,7 +160,6 @@ export class ApiModule extends BaseModule {}
     { provide: APP_GUARD, useClass: MaintenanceAuthGuard },
     { provide: IWorker, useValue: ImmichWorker.Maintenance },
   ],
-  exports: [MaintenanceWorkerService, MaintenanceWebsocketRepository],
 })
 export class MaintenanceModule {
   constructor(

@@ -1,6 +1,5 @@
 import { Mocked, vitest } from 'vitest';
 import { DatabaseExtension, ImmichEnvironment, ImmichWorker, LogFormat } from 'src/enum.js';
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { ConfigRepository, EnvData } from 'src/repositories/config.repository.js';
 import type { RepositoryInterface } from 'src/types.js';
 

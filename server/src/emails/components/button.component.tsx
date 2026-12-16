@@ -1,6 +1,5 @@
 import React from 'react';
 import { Button, ButtonProps, Text } from 'react-email';
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 
 export const ImmichButton = ({ children, ...props }: ButtonProps) => (
   <Button

@@ -1,6 +1,5 @@
 import { EXTENSION_NAMES } from 'src/constants.js';
 import { DatabaseExtension, VectorIndex } from 'src/enum.js';
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { DatabaseService } from 'src/services/database.service.js';
 import type { VectorExtension } from 'src/types.js';
 import { envData, mockEnvData } from 'test/repositories/config.repository.mock.js';

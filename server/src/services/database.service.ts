@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { coerce, eq, gt, lt, satisfies } from 'semver';
 import { EXTENSION_NAMES, ErrorMessages, VECTOR_EXTENSIONS } from 'src/constants.js';
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { OnEvent } from 'src/decorators.js';
 import { BootstrapEventPriority, DatabaseLock } from 'src/enum.js';
 import { BaseService } from 'src/services/base.service.js';

@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { Insertable, Kysely, Updateable } from 'kysely';
 import { jsonObjectFrom } from 'kysely/helpers/postgres';
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { DateTime } from 'luxon';
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';

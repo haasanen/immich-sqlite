@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { sql, type Insertable, type Kysely, type NotNull } from 'kysely';
 import { jsonObjectFrom } from 'kysely/helpers/postgres';
- 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
 import { InjectKysely } from 'nestjs-kysely';
 import { type User, columns } from 'src/database.js';
 import { DummyValue, GenerateSql } from 'src/decorators.js';
