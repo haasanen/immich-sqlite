@@ -3,12 +3,12 @@ import { MAX_BIND_VARIABLES, chunkByBindLimit } from 'src/utils/database.js';
 describe(chunkByBindLimit.name, () => {
   const row12 = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`c${i}`, i]));
 
-  it('chunks a 10k-row, 12-column batch under the measured 2000-variable ceiling', () => {
+  it('chunks a 10k-row, 12-column batch under the measured 32,766-variable ceiling', () => {
     const chunks = chunkByBindLimit(Array.from({ length: 10_000 }, () => ({ ...row12 })));
-    expect(chunks.length).toBe(Math.ceil(10_000 / 166)); // floor(2000/12) = 166 rows max
+    expect(chunks.length).toBe(Math.ceil(10_000 / 2730)); // floor(32766/12) = 2730 rows max
     expect(chunks.every((c) => c.length * 12 <= MAX_BIND_VARIABLES)).toBe(true);
     expect(chunks.reduce((n, c) => n + c.length, 0)).toBe(10_000);
-    expect(chunks.at(-1)).toHaveLength(10_000 % 166);
+    expect(chunks.at(-1)).toHaveLength(10_000 % 2730);
   });
 
   it('sizes by the widest row, not the first one', () => {

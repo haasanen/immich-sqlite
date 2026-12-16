@@ -233,15 +233,21 @@ export const anyUuid = (ids: string[]) => sql<string>`any(${JSON.stringify(ids)}
 // The driver normalizes array params to JSON; pg_array_json consumes it.
 export const unnest = (array: string[]) => sql<Record<string, string>>`unnest(${array}::text[])`;
 
-// Bind-variable ceiling for this fork's driver stack (better-sqlite3 12.11.1 /
-// SQLite 3.53.2), measured 2026-12-16 by binary-search prepare against the
-// exact build: one statement may bind at most 2000 total variables. Two live
-// production deaths mapped to this single number: json_array(?,?,...) with one
-// ? per path (fixed by binding whole arrays as one parameter, v3.4.2-h2) and
-// asset.createAll inserting a 10k-file scan chunk (12 columns => 120,000
-// params, owner log 2026-12-16 21:52 UTC). Keep every bulk statement under
-// this ceiling by CHUNKING, never by resizing the caller's workload.
-export const MAX_BIND_VARIABLES = 2000;
+// Two distinct prepare-time ceilings exist in this fork's driver stack
+// (better-sqlite3 12.11.1 / SQLite 3.53.2), both measured 2026-12-16 with
+// binary-search prepares against the exact build:
+//  - per-statement TOTAL bind variables: 32,766 (SQLITE_LIMIT_VARIABLE_NUMBER
+//    default; probed via `where a in (?,...)` prepare -- NOTE: probing with
+//    `select ?,?` conflates SQLITE_MAX_COLUMN's own 2000 default and yields a
+//    false 2000). asset.createAll's 10k-row scan chunk x 12 columns = 120,000
+//    params died on this one (owner log 2026-12-16 21:52 UTC).
+//  - per-FUNCTION argument count (SQLITE_MAX_FUNCTION_ARG raised in this
+//    build to ~2,000; measured 1000 OK / 2000 fail): killed
+//    json_array(?,?,...) with one ? per path -- fixed in v3.4.2-h2 by binding
+//    whole arrays as ONE parameter instead of chunking.
+// Keep every bulk statement under the 32,766-variable ceiling by CHUNKING,
+// never by resizing the caller's workload.
+export const MAX_BIND_VARIABLES = 32_766;
 
 export const chunkByBindLimit = <T extends object>(rows: T[], maxVariables = MAX_BIND_VARIABLES): T[][] => {
   if (rows.length === 0) {
