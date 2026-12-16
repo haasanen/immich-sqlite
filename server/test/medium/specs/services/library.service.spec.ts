@@ -30,6 +30,8 @@ import { getKyselyDB } from 'test/utils.js';
 // `validateImportPath` checks candidate paths against the media location
 StorageCore.setMediaLocation('/photos');
 
+const noopClose = async () => {};
+
 let defaultDatabase: Kysely<DB>;
 
 const fileModifiedAt = new Date(1_700_000_000_000);
@@ -652,6 +654,13 @@ describe(LibraryService.name, () => {
       });
       const storage = ctx.get(StorageRepository);
       const watch = vitest.spyOn(storage, 'watch');
+      // stub the watcher but honor the onReady handshake: library.service watch() awaits
+      // ready$ fired by events.onReady, so a no-op mock hangs and the real chokidar watcher
+      // races this file's DB-backed scans and times out intermittently (seen on CI and locally)
+      watch.mockImplementation((_paths, _options, events) => {
+        void events.onReady?.();
+        return noopClose;
+      });
 
       ctx.getMock(DatabaseRepository).tryLock.mockResolvedValue(true);
 
