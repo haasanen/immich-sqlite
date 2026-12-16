@@ -35,6 +35,7 @@ import { AssetTable } from 'src/schema/tables/asset.table.js';
 import {
   anyUuid,
   asUuid,
+  chunkByBindLimit,
   hasPeople,
   inSharedAlbum,
   removeUndefinedKeys,
@@ -525,8 +526,20 @@ export class AssetRepository {
     if (assets.length === 0) {
       return [];
     }
-    const ids = await this.db.insertInto('asset').values(assets).returning('id').execute();
-    return ids.map(({ id }) => id);
+    // Upstream guards this statement with @ChunkedArray({ chunkSize: 4000 }),
+    // sized for Postgres' 65k-parameter protocol limit. The SQLite port lost
+    // the decorator, and this driver stack caps a statement at 2000 total bind
+    // variables (measured; see chunkByBindLimit) — a row-count chunkSize cannot
+    // encode that because the budget depends on column count, so chunk
+    // explicitly. 12 columns x a full 10k scan chunk = 120k params (owner log
+    // 2026-12-16 21:52 UTC). Chunked INSERT keeps insertion order, same as one
+    // statement would.
+    const ids: string[] = [];
+    for (const chunk of chunkByBindLimit(assets)) {
+      const rows = await this.db.insertInto('asset').values(chunk).returning('id').execute();
+      ids.push(...rows.map(({ id }) => id));
+    }
+    return ids;
   }
 
   @GenerateSql({ params: [DummyValue.UUID, { year: 2000, day: 1, month: 1 }] })

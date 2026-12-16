@@ -1,7 +1,7 @@
-import { Insertable, Kysely } from 'kysely';
+import { Insertable, Kysely, sql } from 'kysely';
 import { chunk } from 'lodash-es';
 import { JOBS_LIBRARY_PAGINATION_SIZE } from 'src/constants.js';
-import { AssetFileType, AssetOrder, AssetOrderBy, AssetType, AssetVisibility } from 'src/enum.js';
+import { AssetFileType, AssetOrder, AssetOrderBy, AssetType, AssetVisibility, ChecksumAlgorithm } from 'src/enum.js';
 import { AssetRepository } from 'src/repositories/asset.repository.js';
 import { LibraryRepository } from 'src/repositories/library.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
@@ -707,5 +707,44 @@ describe('filterNewExternalAssetPaths (SQLite function-arg limit)', () => {
     });
     const found = await sut.filterNewExternalAssetPaths(library.id, ['/bulk/7.jpg', '/bulk/999.jpg']);
     expect(found).toEqual(['/bulk/999.jpg']);
+  });
+});
+
+describe('createAll (SQLite bind-variable limit)', () => {
+  it('inserts a full 10k-row scan chunk with 12-column rows — the owner 2026-12-16 21:52 failure shape', async () => {
+    const { ctx, sut } = setup();
+    const library = await newExternalLibrary(ctx);
+    const now = new Date('2017-07-28T17:13:32.120Z');
+    const assets = Array.from({ length: 10_000 }, (_, i) => ({
+      ownerId: library.ownerId,
+      libraryId: library.id,
+      checksum: Buffer.from(`checksum-${i}`),
+      checksumAlgorithm: ChecksumAlgorithm.sha1Path,
+      originalPath: `/pictures/bulk/${i}.jpg`,
+      fileCreatedAt: now,
+      fileModifiedAt: now,
+      localDateTime: now,
+      type: AssetType.Image,
+      originalFileName: `${i}.jpg`,
+      isExternal: true,
+      livePhotoVideoId: null,
+    }));
+    const ids = await sut.createAll(assets);
+    expect(ids).toHaveLength(10_000);
+    expect(new Set(ids).size).toBe(10_000);
+    // insertion order preserved across chunks: first/last ids map to first/last paths
+    const ends: { id: string; originalPath: string }[] = await defaultDatabase
+      .selectFrom('asset')
+      .select(['id', 'originalPath'])
+      .where('id', 'in', [ids[0], ids.at(-1)!])
+      .execute();
+    expect(ends.find((r) => r.id === ids[0])?.originalPath).toBe('/pictures/bulk/0.jpg');
+    expect(ends.find((r) => r.id === ids.at(-1)!)?.originalPath).toBe('/pictures/bulk/9999.jpg');
+    const stored = await defaultDatabase
+      .selectFrom('asset')
+      .select(sql<number>`count(*)::int`.as('n'))
+      .where('libraryId', '=', library.id)
+      .execute();
+    expect(stored[0].n).toBe(10_000);
   });
 });

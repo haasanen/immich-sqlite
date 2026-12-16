@@ -233,6 +233,35 @@ export const anyUuid = (ids: string[]) => sql<string>`any(${JSON.stringify(ids)}
 // The driver normalizes array params to JSON; pg_array_json consumes it.
 export const unnest = (array: string[]) => sql<Record<string, string>>`unnest(${array}::text[])`;
 
+// Bind-variable ceiling for this fork's driver stack (better-sqlite3 12.11.1 /
+// SQLite 3.53.2), measured 2026-12-16 by binary-search prepare against the
+// exact build: one statement may bind at most 2000 total variables. Two live
+// production deaths mapped to this single number: json_array(?,?,...) with one
+// ? per path (fixed by binding whole arrays as one parameter, v3.4.2-h2) and
+// asset.createAll inserting a 10k-file scan chunk (12 columns => 120,000
+// params, owner log 2026-12-16 21:52 UTC). Keep every bulk statement under
+// this ceiling by CHUNKING, never by resizing the caller's workload.
+export const MAX_BIND_VARIABLES = 2000;
+
+export const chunkByBindLimit = <T extends object>(rows: T[], maxVariables = MAX_BIND_VARIABLES): T[][] => {
+  if (rows.length === 0) {
+    return [];
+  }
+  let columns = 1;
+  for (const row of rows) {
+    columns = Math.max(columns, Object.keys(row).length);
+  }
+  const perChunk = Math.max(1, Math.floor(maxVariables / columns));
+  if (rows.length <= perChunk) {
+    return [rows];
+  }
+  const chunks: T[][] = [];
+  for (let i = 0; i < rows.length; i += perChunk) {
+    chunks.push(rows.slice(i, i + perChunk));
+  }
+  return chunks;
+};
+
 export const removeUndefinedKeys = <T extends object>(update: T, template: unknown) => {
   for (const key in update) {
     if ((template as T)[key] === undefined) {
