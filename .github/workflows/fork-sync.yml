@@ -37,6 +37,8 @@ jobs:
           fi
           echo "::error title=Upstream release $latest not yet ported::immich $latest is the newest stable release; main tree is v$have. Port the A..B diff, regenerate SQLite schema, then dispatch fork-build with version $latest-hN."
           title="upstream: immich $latest available (main is v$have)"
+          gh label create upstream-sync --repo "$GITHUB_REPOSITORY" \
+            --color d4c5f9 --description 'new stable immich release pending manual port' --force >/dev/null
           if gh issue list --repo "$GITHUB_REPOSITORY" --state open --label upstream-sync --json title --jq '.[].title' | grep -Fxq "$title"; then
             echo "open issue already exists; not duplicating."
           else
