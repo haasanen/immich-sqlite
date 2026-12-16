@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { BROWSE_ONLY } from '$lib/fork';
-  import SharedLinkExpiration from '$lib/components/SharedLinkExpiration.svelte';
+  import SharedLinkExpiration from '#lib/components/SharedLinkExpiration.svelte';
+  import { BROWSE_ONLY } from '#lib/fork.ts';
   import { Field, HelperText, Input, PasswordInput, Switch, Text } from '@immich/ui';
   import { t } from 'svelte-i18n';
 
@@ -62,8 +62,8 @@
   </Field>
 
   {#if !BROWSE_ONLY}
-    <Field label={$t('allow_public_user_to_upload')}>
-      <Switch bind:checked={allowUpload} />
-    </Field>
+  <Field label={$t('allow_public_user_to_upload')}>
+    <Switch bind:checked={allowUpload} />
+  </Field>
   {/if}
 </div>

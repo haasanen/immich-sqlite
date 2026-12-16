@@ -1,13 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import {
+  expressionBuilder,
+  sql,
   type ExpressionBuilder,
   type Insertable,
   type Kysely,
   type SqlBool,
   type Transaction,
   type Updateable,
-  expressionBuilder,
-  sql,
 } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import { AssetFace, PersonUser, columns } from 'src/database.js';
@@ -22,7 +22,7 @@ import { PersonGroupTable } from 'src/schema/tables/person-group.table.js';
 import { PersonTable } from 'src/schema/tables/person.table.js';
 import { anyUuid, inSharedAlbum, removeUndefinedKeys, withFilePath } from 'src/utils/database.js';
 import { isLeapDayObserved } from 'src/utils/date.js';
-import { type PaginationOptions, paginationHelper } from 'src/utils/pagination.js';
+import { paginationHelper, type PaginationOptions } from 'src/utils/pagination.js';
 import { jsonArrayFrom, jsonObjectFrom } from 'src/utils/sql-json.js';
 import { uuidv7 } from 'src/utils/sqlite-database.js';
 
@@ -742,8 +742,8 @@ export class PersonRepository {
   }
 
   /** SQLite port of the data-modifying-CTE remap in reassignCluster: create a
-   *  fresh group per shared person-group, then repoint this user's people and
-   *  their faces sequentially. */
+  fresh group per shared person-group, then repoint this user's people and
+  their faces sequentially. */
   private async reassignClusterSharedSqlite(trx: Transaction<DB>, userId: string, newClusterId: string): Promise<void> {
     const shared = await trx
       .selectFrom('person')

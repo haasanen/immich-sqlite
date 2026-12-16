@@ -9,6 +9,7 @@ import { ConfigRepository } from 'src/repositories/config.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 // eslint-disable-next-line import-x/no-duplicates
 import 'src/schema/index.js'; // make sure all schema definitions are imported for schemaFromCode
+
 // eslint-disable-next-line import-x/no-duplicates
 import { DB } from 'src/schema/index.js';
 import { bootstrapSqliteSchema } from 'src/utils/sqlite-database.js';
@@ -190,6 +191,10 @@ export class DatabaseRepository {
         this.heldLocks.delete(name);
       }
     });
+  }
+
+  async prewarm(_index: VectorIndex): Promise<void> {
+    // SQLite has no pgvector-style index prewarm; no-op kept for upstream call-site parity.
   }
 
   tryLock(lock: DatabaseLock): Promise<boolean> {

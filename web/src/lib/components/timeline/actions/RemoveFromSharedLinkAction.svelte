@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { shortcut } from '$lib/actions/shortcut';
-  import { assetMultiSelectManager } from '$lib/managers/asset-multi-select-manager.svelte';
-  import { handleRemoveSharedLinkAssets } from '$lib/services/shared-link.service';
+  import { shortcut } from '#lib/actions/shortcut.ts';
+  import { authManager } from '#lib/managers/auth-manager.svelte.ts';
+  import { assetMultiSelectManager } from '#lib/managers/asset-multi-select-manager.svelte.ts';
+  import { executeMutation } from '#lib/queries/client.ts';
+  import { removeSharedLinkAssetsMutation } from '#lib/queries/shared-link.query.ts';
   import { type SharedLinkResponseDto } from '@immich/sdk';
-  import { IconButton } from '@immich/ui';
+  import { IconButton, modalManager, toastManager } from '@immich/ui';
   import { mdiDeleteOutline } from '@mdi/js';
   import { t } from 'svelte-i18n';
 
@@ -13,11 +15,32 @@
 
   let { sharedLink = $bindable() }: Props = $props();
 
-  const handleSelect = async () => {
+  const onAction = async () => {
     const assetIds = assetMultiSelectManager.assets.map(({ id }) => id);
-    const success = await handleRemoveSharedLinkAssets(sharedLink, assetIds);
-    if (success) {
-      assetMultiSelectManager.clear();
+    const success = await modalManager.showDialog({
+      title: $t('remove_assets_title'),
+      prompt: $t('remove_assets_shared_link_confirmation', { values: { count: assetIds.length } }),
+      confirmText: $t('remove'),
+    });
+    if (!success) {
+      return;
+    }
+
+    await executeMutation(removeSharedLinkAssetsMutation, [{ id: sharedLink.id, assetIdsDto: { assetIds } }], {
+      onSuccess: (results) => {
+        const removed = new Set(results.filter(({ success }) => success).map(({ assetId }) => assetId));
+        sharedLink.assets = sharedLink.assets.filter(({ id }) => !removed.has(id));
+        toastManager.primary($t('assets_removed_count', { values: { count: removed.size } }));
+        assetMultiSelectManager.clear();
+      },
+    });
+  };
+
+  // Fork (public browse): <svelte:document> cannot nest in control flow, so the
+  // shortcut element stays at template root and its handler is guarded instead.
+  const onPublicShortcut = () => {
+    if (!authManager.publicBrowse) {
+      onAction();
     }
   };
   import { authManager } from '$lib/managers/auth-manager.svelte';
@@ -36,7 +59,7 @@
     color="secondary"
     variant="ghost"
     aria-label={$t('remove_from_shared_link')}
-    onclick={handleSelect}
+    onclick={onAction}
     icon={mdiDeleteOutline}
   />
 {/if}

@@ -10,7 +10,7 @@
 /* eslint-disable unicorn/no-unsafe-string-replacement, no-useless-escape,
    unicorn/no-array-callback-reference, no-useless-assignment */
 import { schemaFromCode } from '@immich/sql-tools';
-import { DefaultQueryCompiler, type RawBuilder, sql } from 'kysely';
+import { DefaultQueryCompiler, sql, type RawBuilder } from 'kysely';
 import 'src/schema/index.js';
 import 'src/schema/tables/asset-av.table.js';
 import 'src/schema/tables/workflow-log.table.js';
@@ -410,7 +410,7 @@ export function sqliteJsonObjectFromAlias(
 }
 
 /** Build a SQLite JSON object for a whole table row (PostgreSQL composite value
- *  equivalent). Returns NULL when the guard column is NULL (left-join miss). */
+equivalent). Returns NULL when the guard column is NULL (left-join miss). */
 const bareAwareVal = (candidates: string[], col: string): string => {
   for (const t of candidates) {
     try {
@@ -449,9 +449,9 @@ const boolAwareVal = (typeCandidates: string[], outputQualifier: string, col: st
   return `jval(${outputQualifier}."${col}")`;
 };
 
-export function sqliteRowObjectSql(table: string, guardColumn: string, schemaTable?: string): string {
-  const cols = columnsOf(schemaTable ?? table);
-  const types = columnTypesOf(schemaTable ?? table);
+export function sqliteRowObjectSql(table: string, guardColumn: string, schemaTable: string = table): string {
+  const cols = columnsOf(schemaTable);
+  const types = columnTypesOf(schemaTable);
   const parts: string[] = [];
   for (const c of cols) {
     const t = types.get(c) ?? '';

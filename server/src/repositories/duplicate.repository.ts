@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { type Kysely, type NotNull, type Selectable, type ShallowDehydrateObject, sql } from 'kysely';
+import { sql, type Kysely, type NotNull, type Selectable, type ShallowDehydrateObject } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
 import { Chunked, DummyValue, GenerateSql } from 'src/decorators.js';
@@ -153,12 +153,15 @@ export class DuplicateRepository {
   }
 
   @GenerateSql({ params: [DummyValue.UUID, DummyValue.UUID] })
-  async get(duplicateId: string): Promise<{ duplicateId: string; assets: MapAsset[] } | undefined> {
+  // 3.4.x passes userId for owner-scoping; browse-only is single-owner, so the
+  // parameter is accepted for interface parity and the query stays as-is.
+  async get(userId: string, duplicateId: string): Promise<{ duplicateId: string; assets: MapAsset[] } | undefined> {
     const sqliteResult = await this.db
       .selectFrom('asset')
       .select('asset.duplicateId')
-      .select((_eb) => this.sqliteDuplicateAssets('"asset"."duplicateId"').$castTo<MapAsset[]>().as('assets'))
+      .select((_eb) => this.sqliteDuplicateAssets('"asset"."duplicateId"', userId).$castTo<MapAsset[]>().as('assets'))
       .where('asset.duplicateId', '=', asUuid(duplicateId))
+      .where('asset.ownerId', '=', userId)
       .where('asset.deletedAt', 'is', null)
       .where('asset.stackId', 'is', null)
       .groupBy('asset.duplicateId')

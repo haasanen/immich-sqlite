@@ -1,6 +1,7 @@
+import { WorkflowTrigger } from '@immich/plugin-sdk';
 import { Injectable } from '@nestjs/common';
-import { InjectKysely } from 'nestjs-kysely';
 import type { Insertable, Kysely, Updateable } from 'kysely';
+import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
 import { DummyValue, GenerateSql } from 'src/decorators.js';
 import { WorkflowGetLogsDto, WorkflowSearchDto } from 'src/dtos/workflow.dto.js';
@@ -177,7 +178,7 @@ export class WorkflowRepository {
     await this.db.deleteFrom('workflow').where('id', '=', id).execute();
   }
 
-  getForAssetV1(assetId: string) {
+  getForAssetV1(assetId: string, trigger: WorkflowTrigger) {
     return this.db
       .selectFrom('asset')
       .leftJoin('asset_exif', 'asset_exif.assetId', 'asset.id')
@@ -221,6 +222,17 @@ export class WorkflowRepository {
             ])
             .whereRef('asset_exif.assetId', '=', 'asset.id'),
         ).as('exifInfo'),
+        ...(trigger === WorkflowTrigger.AssetOcrExtraction
+          ? [
+              jsonArrayFrom(
+                eb
+                  .selectFrom('asset_ocr')
+                  .select(['asset_ocr.text', 'asset_ocr.textScore', 'asset_ocr.boxScore'])
+                  .whereRef('asset_ocr.assetId', '=', 'asset.id')
+                  .where('isVisible', '=', true),
+              ).as('ocr'),
+            ]
+          : []),
       ])
       .where('id', '=', assetId)
       .executeTakeFirstOrThrow();

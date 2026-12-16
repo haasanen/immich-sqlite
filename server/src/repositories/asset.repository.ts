@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
+  sql,
   type ExpressionBuilder,
   type Insertable,
   type Kysely,
@@ -7,15 +8,14 @@ import {
   type SelectQueryBuilder,
   type Selectable,
   type SqlBool,
-  UpdateResult,
   type Updateable,
-  sql,
 } from 'kysely';
 import { isEmpty, isUndefined, omitBy } from 'lodash-es';
 import { InjectKysely } from 'nestjs-kysely';
-import type { AuthDto } from 'src/dtos/auth.dto.js';
+import { JOBS_LIBRARY_PAGINATION_SIZE } from 'src/constants.js';
 import { LockableProperty, Stack } from 'src/database.js';
 import { Chunked, ChunkedArray, DummyValue, GenerateSql } from 'src/decorators.js';
+import { isMetadataHidden, type AuthDto } from 'src/dtos/auth.dto.js';
 import {
   AssetFileType,
   AssetOrder,
@@ -53,7 +53,6 @@ import {
   withTagId,
   withTags,
 } from 'src/utils/database.js';
-import { globToPostgresRegex } from 'src/utils/misc.js';
 import { jsonArrayFrom, jsonObjectFrom } from 'src/utils/sql-json.js';
 import { geoDistanceMeters } from 'src/utils/sqlite-database.js';
 import { sqliteRowObjectSql } from 'src/utils/sqlite-json-helpers.js';
@@ -779,13 +778,14 @@ export class AssetRepository {
   }
 
   findLivePhotoMatch(options: LivePhotoSearchOptions) {
-    const { ownerId, otherAssetId, livePhotoCID, type } = options;
+    const { ownerId, libraryId, otherAssetId, livePhotoCID, type } = options;
     return this.db
       .selectFrom('asset')
       .select(['asset.id', 'asset.ownerId'])
       .innerJoin('asset_exif', 'asset.id', 'asset_exif.assetId')
       .where('id', '!=', asUuid(otherAssetId))
       .where('ownerId', '=', asUuid(ownerId))
+      .$call((qb) => (libraryId ? qb.where('libraryId', '=', asUuid(libraryId)) : qb.where('libraryId', 'is', null)))
       .where('type', '=', type)
       .where('asset_exif.livePhotoCID', '=', livePhotoCID)
       .limit(1)
@@ -933,9 +933,7 @@ export class AssetRepository {
               )
               .as('ratio'),
           ])
-          .$if(!auth.sharedLink || auth.sharedLink.showExif, (qb) =>
-            qb.select(['asset_exif.city', 'asset_exif.country']),
-          )
+          .$if(!isMetadataHidden(auth), (qb) => qb.select(['asset_exif.city', 'asset_exif.country']))
           .$if(!!options.withCoordinates, (qb) => qb.select(['asset_exif.latitude', 'asset_exif.longitude']))
           .where('asset.deletedAt', options.isTrashed ? 'is not' : 'is', null)
           .$if(options.visibility === undefined, withDefaultVisibility)
@@ -945,12 +943,29 @@ export class AssetRepository {
 
             return withBoundingBox(withBoundingCircle(qb, bbox), bbox);
           })
-          .where(
-            truncatedDate(options.orderBy),
-            '=',
-            // SQLite buckets are plain YYYY-MM-DD strings, so clamp to the date part;
-            // Postgres casts the full bucket (including 5-digit year forms) to timestamptz.
-            timeBucket.replace(/^[+-]/, '').slice(0, 10),
+          // 3.4.x month-range buckets for CreatedAt ordering, expressed with
+          // strftime in the stored Z-offset ISO format so string comparison holds.
+          .$if(options.orderBy === AssetOrderBy.CreatedAt, (qb) =>
+            qb
+              .where(
+                'asset.createdAt',
+                '>=',
+                sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${timeBucket.replace(/^[+-]/, '').slice(0, 10)})` as never,
+              )
+              .where(
+                'asset.createdAt',
+                '<',
+                sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${timeBucket.replace(/^[+-]/, '').slice(0, 10)}, '+1 month')` as never,
+              ),
+          )
+          .$if(options.orderBy !== AssetOrderBy.CreatedAt, (qb) =>
+            qb.where(
+              truncatedDate(options.orderBy),
+              '=',
+              // SQLite buckets are plain YYYY-MM-DD strings, so clamp to the date part;
+              // Postgres casts the full bucket (including 5-digit year forms) to timestamptz.
+              timeBucket.replace(/^[+-]/, '').slice(0, 10),
+            ),
           )
           .$if(!!options.albumId, (qb) =>
             qb.where((eb) =>
@@ -1143,31 +1158,51 @@ export class AssetRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID, [DummyValue.STRING], [DummyValue.STRING]] })
-  async detectOfflineExternalAssets(
-    libraryId: string,
-    importPaths: string[],
-    exclusionPatterns: string[],
-  ): Promise<UpdateResult> {
-    const paths = importPaths.map((importPath) => `${importPath}%`);
-    const exclusions = exclusionPatterns.map((pattern) => globToPostgresRegex(pattern));
+  @GenerateSql({ params: [DummyValue.UUID, () => true] })
+  detectOfflineExternalAssets(libraryId: string, isInLibrary: (originalPath: string) => boolean): Promise<number> {
+    // read and write on one connection, so concurrent library scans can't deadlock on the pool.
+    // SQLite has no server-side cursors (upstream's DECLARE/FETCH is Postgres-only), so the
+    // same streaming semantics are achieved with keyset pagination on the primary key: bounded
+    // memory, stable total order, and rows updated in this pass are never revisited.
+    return this.db.transaction().execute(async (trx) => {
+      const deletedAt = new Date();
+      let count = 0;
+      let lastId = '';
 
-    return this.db
-      .updateTable('asset')
-      .set({
-        isOffline: true,
-        deletedAt: new Date(),
-      })
-      .where('isOffline', '=', false)
-      .where('isExternal', '=', true)
-      .where('libraryId', '=', asUuid(libraryId))
-      .where((eb) =>
-        eb.or([
-          eb.not(eb.or(paths.map((path) => eb('originalPath', 'like', path)))),
-          eb.or(exclusions.map((pattern) => eb('originalPath', '~*', pattern))),
-        ]),
-      )
-      .executeTakeFirstOrThrow();
+      for (;;) {
+        const rows = await trx
+          .selectFrom('asset')
+          .select(['asset.id', 'asset.originalPath'])
+          .where('asset.libraryId', '=', asUuid(libraryId))
+          .where('asset.isOffline', '=', false)
+          .where('asset.isExternal', '=', true)
+          .where('asset.id', '>', asUuid(lastId))
+          .orderBy('asset.id', 'asc')
+          .limit(JOBS_LIBRARY_PAGINATION_SIZE)
+          .execute();
+
+        if (rows.length === 0) {
+          break;
+        }
+        lastId = rows.at(-1)!.id;
+
+        const ids = rows.filter(({ originalPath }) => !isInLibrary(originalPath)).map(({ id }) => id);
+        if (ids.length === 0) {
+          continue;
+        }
+
+        // a concurrent check of the same library may have offlined these rows before this pass
+        const { numUpdatedRows } = await trx
+          .updateTable('asset')
+          .set({ isOffline: true, deletedAt })
+          .where('id', '=', anyUuid(ids))
+          .where('isOffline', '=', false)
+          .executeTakeFirst();
+        count += Number(numUpdatedRows);
+      }
+
+      return count;
+    });
   }
 
   @GenerateSql({ params: [DummyValue.UUID, [DummyValue.STRING]] })

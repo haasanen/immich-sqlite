@@ -15,8 +15,8 @@ import { schemaFromCode } from '@immich/sql-tools';
 import BetterSqlite3 from 'better-sqlite3';
 import { Kysely, sql } from 'kysely';
 import fs from 'node:fs';
-import { SCHEMA_SQLITE } from 'src/schema/schema.sqlite.js';
 import 'src/schema/index.js';
+import { SCHEMA_SQLITE } from 'src/schema/schema.sqlite.js';
 // Type-only imports elsewhere erase these modules; force decorator
 // registration (asset_av tables + workflow_log). See gen-sqlite-schema.ts.
 import 'src/schema/tables/asset-av.table.js';

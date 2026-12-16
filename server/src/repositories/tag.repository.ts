@@ -1,12 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import {
+  sql,
   type InsertQueryBuilder,
   type Insertable,
   type Kysely,
   type QueryCreator,
   type Selectable,
   type Updateable,
-  sql,
 } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';

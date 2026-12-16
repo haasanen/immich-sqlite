@@ -6,12 +6,7 @@
 // Vector columns (synchronize: false) get their own vec0 shadow tables, emitted
 // separately.
 import { schemaFromCode } from '@immich/sql-tools';
-
-// Generated columns populated by AFTER INSERT triggers (SQLite cannot assign
-// NEW in BEFORE triggers): insert-time NOT NULL would reject the row before
-// the backfill trigger runs. Nullable in SQLite; the trigger guarantees the
-// value on every insert.
-const RELAX_NOTNULL = new Set(['asset_face.ownerId', 'asset_face.assetVisibility', 'plugin_method.uiHints']);
+import { writeFileSync } from 'node:fs';
 import 'src/schema/index.js';
 // Side-effect imports: these table modules are only referenced via `import
 // type` elsewhere, so TS erases them and their decorators never register.
@@ -19,7 +14,12 @@ import 'src/schema/index.js';
 // tables catches any future drift.
 import 'src/schema/tables/asset-av.table.js';
 import 'src/schema/tables/workflow-log.table.js';
-import { writeFileSync } from 'node:fs';
+
+// Generated columns populated by AFTER INSERT triggers (SQLite cannot assign
+// NEW in BEFORE triggers): insert-time NOT NULL would reject the row before
+// the backfill trigger runs. Nullable in SQLite; the trigger guarantees the
+// value on every insert.
+const RELAX_NOTNULL = new Set(['asset_face.ownerId', 'asset_face.assetVisibility', 'plugin_method.uiHints']);
 
 const schema = schemaFromCode();
 const report: Record<string, any> = {

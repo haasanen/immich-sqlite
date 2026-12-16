@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
+  sql,
   type ExpressionBuilder,
   type Insertable,
   type Kysely,
@@ -7,7 +8,6 @@ import {
   type ShallowDehydrateObject,
   type SqlBool,
   type Updateable,
-  sql,
 } from 'kysely';
 import { omit } from 'lodash-es';
 import { InjectKysely } from 'nestjs-kysely';
@@ -55,11 +55,11 @@ const sqliteAssetWithExif = (whereRef: string) =>
       `from "asset" where ${whereRef} and "asset"."deletedAt" is null order by "asset"."fileCreatedAt" asc limit -1))`,
   );
 
-const sqliteAlbumUsers = (albumRef: string) =>
+const sqliteAlbumUsers = () =>
   sql.raw(
     `(select json_group_array(json_object('role', "album_user"."role", 'user', ` +
       `(select json_object(${jsonCols(columns.user, 'user')}) from "user" where "user"."id" = "album_user"."userId"))) ` +
-      `from "album_user" where "album_user"."role" = 'owner' and "album_user"."albumId" = ${albumRef})`,
+      `from "album_user" where "album_user"."role" = 'owner' and "album_user"."albumId" = "album"."id")`,
   );
 
 @Injectable()
@@ -89,7 +89,7 @@ export class SharedLinkRepository {
               .whereRef('album.id', '=', 'shared_link.albumId')
               .where('album.deletedAt', 'is', null)
               .selectAll('album')
-              .select(sqliteAlbumUsers('"album"."id"').as('albumUsers'))
+              .select(sqliteAlbumUsers().as('albumUsers'))
               .select(
                 sqliteAssetWithExif(
                   `exists (select 1 from "album_asset" aa2 where aa2."assetId" = "asset"."id" and aa2."albumId" = "album"."id")`,
@@ -125,7 +125,7 @@ export class SharedLinkRepository {
               .whereRef('album.id', '=', 'shared_link.albumId')
               .where('album.deletedAt', 'is', null)
               .selectAll('album')
-              .select(sqliteAlbumUsers('"album"."id"').as('albumUsers')),
+              .select(sqliteAlbumUsers().as('albumUsers')),
           )
             .$castTo<ShallowDehydrateObject<Album> | null>()
             .as('album'),

@@ -28,8 +28,9 @@ vite.config.js.timestamp-*
 .devcontainer/.env*
 *.tsbuildinfo
 *.tsbuildInfo
-
 # embedded queue runtime state (never commit)
 immich-queue.db
 immich-queue.db-shm
 immich-queue.db-wal
+misc/release/notes.md
+ 173da6c1f (fork: immich-sqlite product — browse-only photo library on a single SQLite file)
