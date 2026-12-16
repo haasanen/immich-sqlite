@@ -8,7 +8,6 @@ import {
   LogEvent,
   NotNull,
   OperandValueExpression,
-  ParseJSONResultsPlugin,
   ReferenceExpression,
   SelectQueryBuilder,
   Selectable,
@@ -51,6 +50,7 @@ import type { AudioStreamInfo, VideoFormat, VideoPacketInfo, VideoStreamInfo } f
 import { fromChecksum } from 'src/utils/request.js';
 import { jsonArrayFrom, jsonObjectFrom } from 'src/utils/sql-json.js';
 import { SqliteConnectionParams, createSqliteHandle } from 'src/utils/sqlite-database.js';
+import { LenientParseJSONResultsPlugin } from 'src/utils/sqlite-json-parse-plugin.js';
 
 const logQueryFailure = (event: LogEvent) => {
   if (event.level !== 'error') {
@@ -156,7 +156,7 @@ export const getKyselyConfig = (connection: SqliteConnectionParams, state?: Hand
     };
     return {
       dialect: dialect as unknown as KyselyConfig['dialect'],
-      plugins: [new ParseJSONResultsPlugin()],
+      plugins: [new LenientParseJSONResultsPlugin()],
       log: logQueryFailure,
     };
   }
