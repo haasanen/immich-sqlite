@@ -56,7 +56,7 @@
       onUndoDelete,
     );
   };
-  import { authManager } from '$lib/managers/auth-manager.svelte';
+  import { authManager } from '#lib/managers/auth-manager.svelte';
 </script>
 
 <svelte:document

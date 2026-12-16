@@ -52,7 +52,7 @@
       handleError(error, $t('errors.unable_to_save_settings'));
     }
   };
-  import { authManager } from '$lib/managers/auth-manager.svelte';
+  import { authManager } from '#lib/managers/auth-manager.svelte';
 </script>
 
 {#if !authManager.publicBrowse}

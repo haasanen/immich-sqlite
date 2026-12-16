@@ -37,7 +37,7 @@
     assetMultiSelectManager.clear();
     loading = false;
   };
-  import { authManager } from '$lib/managers/auth-manager.svelte';
+  import { authManager } from '#lib/managers/auth-manager.svelte';
 </script>
 
 {#if !authManager.publicBrowse}

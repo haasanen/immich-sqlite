@@ -2,7 +2,7 @@
   import { assetViewerManager } from '#lib/managers/asset-viewer-manager.svelte.ts';
   import type { Snippet } from 'svelte';
   import { page } from '$app/state';
-  import { BROWSE_ONLY } from '$lib/fork';
+  import { BROWSE_ONLY } from '#lib/fork';
   import UploadCover from './DragAndDropUploadOverlay.svelte';
 
   interface Props {
