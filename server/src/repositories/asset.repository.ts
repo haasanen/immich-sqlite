@@ -54,7 +54,6 @@ import {
   withTagId,
   withTags,
 } from 'src/utils/database.js';
-import { globToPostgresRegex } from 'src/utils/misc.js';
 import { jsonArrayFrom, jsonObjectFrom } from 'src/utils/sql-json.js';
 import { geoDistanceMeters } from 'src/utils/sqlite-database.js';
 import { sqliteRowObjectSql } from 'src/utils/sqlite-json-helpers.js';
