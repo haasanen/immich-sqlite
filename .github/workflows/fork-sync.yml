@@ -1,0 +1,48 @@
+name: Upstream sync check
+# Weekly (Wednesday 04:20 UTC — chosen to avoid the Monday 04:30 protonmail
+# weekly sync; immich's 3.3->3.4 line crossing proves the port itself must
+# stay a deliberate, human-gated act: this job only DETECTS. On detection the
+# job goes red on purpose so fork-ci-doctor/the owner notices, and an issue is
+# filed with the release pointer. Maintenance model (see main commit history):
+# no upstream git merges; port upstream A..B feature diffs onto this tree.
+on:
+  schedule:
+    - cron: '20 4 * * 3'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-slim
+    steps:
+      - uses: actions/checkout@v6.1.0
+      - name: Compare upstream latest vs main's tree version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # newest non-draft non-prerelease release (releases/latest can be an rc)
+          latest=$(gh api "repos/immich-app/immich/releases?per_page=30" \
+            --jq '[.[] | select(.prerelease==false and .draft==false)] | .[0].tag_name')
+          test -n "$latest" || { echo "::error::no stable release found upstream"; exit 1; }
+          have=$(grep -m1 '"version"' server/package.json | cut -d'"' -f4)
+          echo "upstream latest stable: $latest | main tree: v$have"
+          base=${latest#v}
+          if [ "$base" = "$have" ]; then
+            echo "main is on the latest stable upstream line; nothing to port."
+            exit 0
+          fi
+          echo "::error title=Upstream release $latest not yet ported::immich $latest is the newest stable release; main tree is v$have. Port the A..B diff, regenerate SQLite schema, then dispatch fork-build with version $latest-hN."
+          title="upstream: immich $latest available (main is v$have)"
+          if gh issue list --repo "$GITHUB_REPOSITORY" --state open --label upstream-sync --json title --jq '.[].title' | grep -Fxq "$title"; then
+            echo "open issue already exists; not duplicating."
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --label upstream-sync \
+              --title "$title" --body "Upstream release: https://github.com/immich-app/immich/releases/tag/$latest
+          Main tree version: v$have.
+          Per the maintenance model: port the upstream diff onto this tree, regenerate SQLite schema (server/tools/gen-sqlite-schema.ts), land green tests, then dispatch fork-build with version $latest-hN and repin the deploy (server + ML companion to the same upstream version)."
+          fi
+          exit 1
