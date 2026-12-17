@@ -24,11 +24,15 @@ export const UpdatedAtTrigger = (name: string) =>
     function: updated_at,
   });
 
-// PostgreSQL uses a 16-bit integer to indicate the number of bound parameters. This means that the
-// maximum number of parameters is 65535. Any query that tries to bind more than that (e.g. searching
-// by a list of IDs) requires splitting the query into multiple chunks.
-// We are rounding down this limit, as queries commonly include other filters and parameters.
-export const DATABASE_PARAMETER_CHUNK_SIZE = 65_500;
+// This fork runs on SQLite. The driver stack caps one statement at 32,766
+// total bind variables (SQLITE_LIMIT_VARIABLE_NUMBER default, measured
+// 2026-12-16 via `where a in (?,...)` prepare). Methods decorated below with
+// kysely 'in' expansion bind one variable per item, so the default chunk size
+// must stay under that ceiling; methods binding whole arrays as ONE parameter
+// (anyUuid/unnest) are unaffected either way. As upstream did for Postgres'
+// 65,535 protocol cap, round down for queries that carry extra filters and
+// parameters beyond the chunked list itself.
+export const DATABASE_PARAMETER_CHUNK_SIZE = 32_700;
 
 /**
 Chunks an array or set into smaller collections of the same type and specified size.
