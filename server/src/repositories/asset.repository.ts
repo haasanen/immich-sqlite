@@ -35,7 +35,6 @@ import { AssetTable } from 'src/schema/tables/asset.table.js';
 import {
   anyUuid,
   asUuid,
-  chunkByBindLimit,
   hasPeople,
   inSharedAlbum,
   removeUndefinedKeys,
@@ -521,25 +520,20 @@ export class AssetRepository {
     return this.db.insertInto('asset').values(asset).returningAll().executeTakeFirstOrThrow();
   }
 
-  @ChunkedArray({ chunkSize: 4000 })
+  // chunkSize re-derived for SQLite: this driver stack caps a statement at
+  // 32,766 total bind variables (measured via `where a in (?,...)` prepare;
+  // Postgres' 65,535 protocol cap — upstream's rationale for 4000 here — does
+  // not apply). This insert carries 12 columns/row, so upstream's 4000-row
+  // chunk = 48,000 params and died on a full 10k scan chunk (owner log
+  // 2026-12-16 21:52 UTC). floor(32_766 / 12) with the usual rounding-down
+  // margin => 2700 rows = 32,400 params per statement.
+  @ChunkedArray({ chunkSize: 2700 })
   async createAll(assets: Insertable<AssetTable>[]) {
     if (assets.length === 0) {
       return [];
     }
-    // Upstream guards this statement with @ChunkedArray({ chunkSize: 4000 }),
-    // sized for Postgres' 65k-parameter protocol limit. The SQLite port lost
-    // the decorator, and this driver stack caps a statement at 2000 total bind
-    // variables (measured; see chunkByBindLimit) — a row-count chunkSize cannot
-    // encode that because the budget depends on column count, so chunk
-    // explicitly. 12 columns x a full 10k scan chunk = 120k params (owner log
-    // 2026-12-16 21:52 UTC). Chunked INSERT keeps insertion order, same as one
-    // statement would.
-    const ids: string[] = [];
-    for (const chunk of chunkByBindLimit(assets)) {
-      const rows = await this.db.insertInto('asset').values(chunk).returning('id').execute();
-      ids.push(...rows.map(({ id }) => id));
-    }
-    return ids;
+    const ids = await this.db.insertInto('asset').values(assets).returning('id').execute();
+    return ids.map(({ id }) => id);
   }
 
   @GenerateSql({ params: [DummyValue.UUID, { year: 2000, day: 1, month: 1 }] })
