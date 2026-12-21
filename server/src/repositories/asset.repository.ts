@@ -1004,19 +1004,24 @@ export class AssetRepository {
                   ),
                 ),
               )
-              .leftJoinLateral(
-                (eb) =>
-                  eb
-                    .selectFrom('asset as stacked')
-                    .select(sql`array[stacked."stackId"::text, count('stacked')::text]`.as('stack'))
-                    .whereRef('stacked.stackId', '=', 'asset.stackId')
-                    .where('stacked.deletedAt', 'is', null)
-                    .where('stacked.visibility', '=', AssetVisibility.Timeline)
-                    .groupBy('stacked.stackId')
-                    .as('stacked_assets'),
-                (join) => join.onTrue(),
-              )
-              .select('stack'),
+              // SQLite has no LATERAL: the upstream left join lateral becomes a
+              // correlated scalar subquery in the select list. It yields exactly
+              // one row (grouped by the equality predicate) or NULL for assets
+              // without a stack — identical to the LEFT JOIN's NULL extension.
+              // json_array (custom scalar; JSON.stringify) returns the
+              // [stackId, memberCount] text pair the response DTO contract
+              // expects; the aggregate step wraps this value in json() so it
+              // embeds as an array element instead of a quoted string.
+              .select((eb) =>
+                eb
+                  .selectFrom('asset as stacked')
+                  .select(sql`json_array(stacked."stackId", cast(count(*) as text))`.as('stack'))
+                  .whereRef('stacked.stackId', '=', 'asset.stackId')
+                  .where('stacked.deletedAt', 'is', null)
+                  .where('stacked.visibility', '=', AssetVisibility.Timeline)
+                  .groupBy('stacked.stackId')
+                  .as('stack'),
+              ),
           )
           .$if(!!options.assetType, (qb) => qb.where('asset.type', '=', options.assetType!))
           .$if(options.isDuplicate !== undefined, (qb) =>
@@ -1042,7 +1047,9 @@ export class AssetRepository {
           )
           .$if(!!options.withCoordinates, (qb) => qb.select((eb) => aggCols(eb, ['latitude', 'longitude'])))
           .$if(!!options.withStacked, (qb) =>
-            qb.select((eb) => eb.fn.coalesce(eb.fn('json_group_array', ['stack']), sql.lit('[]')).as('stack')),
+            qb.select((eb) =>
+              eb.fn.coalesce(eb.fn('json_group_array', [sql.raw(`json("stack")`)]), sql.lit('[]')).as('stack'),
+            ),
           ),
       )
       .selectFrom('agg')

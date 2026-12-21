@@ -161,6 +161,48 @@ describe(AssetRepository.name, () => {
       );
     });
 
+    // live regression 2026-12-21: the browser month view sends withStacked=true,
+    // which was the only path through this query that still emitted
+    // `left join lateral` — SQLite rejects it at prepare ('near "select"'),
+    // 500-ing every month-bucket request. The stack payload is positional:
+    // [stackId, member count] for a stack primary, null for everything else.
+    it('should attach stack info per asset when withStacked is set', async () => {
+      const { ctx, sut } = setup();
+      const { user } = await ctx.newUser();
+      const auth = factory.auth({ user: { id: user.id } });
+
+      const { asset: primary } = await ctx.newAsset({
+        ownerId: user.id,
+        fileCreatedAt: new Date('2026-03-10T10:00:00.000Z'),
+        localDateTime: new Date('2026-03-10T10:00:00.000Z'),
+      });
+      const { asset: member } = await ctx.newAsset({
+        ownerId: user.id,
+        fileCreatedAt: new Date('2026-03-10T11:00:00.000Z'),
+        localDateTime: new Date('2026-03-10T11:00:00.000Z'),
+      });
+      const { asset: standalone } = await ctx.newAsset({
+        ownerId: user.id,
+        fileCreatedAt: new Date('2026-03-10T12:00:00.000Z'),
+        localDateTime: new Date('2026-03-10T12:00:00.000Z'),
+      });
+      const { stack } = await ctx.newStack({ ownerId: user.id }, [primary.id, member.id]);
+      await Promise.all(
+        [primary, member, standalone].map((asset) => ctx.newExif({ assetId: asset.id, timeZone: 'UTC' })),
+      );
+
+      const bucket = await sut.getTimeBucket(
+        '2026-03-01',
+        { order: AssetOrder.Desc, userIds: [user.id], visibility: AssetVisibility.Timeline, withStacked: true },
+        auth,
+      );
+      const assets = parseAssetsJson(bucket.assets);
+
+      // non-primary stack members drop out of the bucket itself
+      expect(assets.id).toEqual([standalone.id, primary.id]);
+      expect(assets.stack).toEqual([null, [stack.id, '2']]);
+    });
+
     it('should order assets by originalFileName when fileCreatedAt is the same (takenAt)', async () => {
       const { ctx, sut } = setup();
       const { user } = await ctx.newUser();
