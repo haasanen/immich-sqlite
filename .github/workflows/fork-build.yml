@@ -195,6 +195,17 @@ jobs:
           ANON=$(curl -fsS "http://localhost:2283/api/timeline/buckets?from=2000-01-01T00:00:00.000Z&to=2099-12-31T23:59:59.999Z&count=1000&withStacked=true" || true)
           case "$ANON" in *timeBucket*) ;; *) echo "anonymous timeline failed: ${ANON:0:200}"; docker logs --tail 120 immich-smoke; exit 1 ;; esac
           echo "public browse: anonymous timeline buckets: OK"
+          # Month-view regression gate: the browser month grid calls the
+          # singular bucket endpoint with withStacked=true — the one
+          # getTimeBucket branch that still emitted `left join lateral` on
+          # v3.4.2 and 500'd with SqliteError near "select" (SQLite has no
+          # LATERAL). Serve the first real bucket from the same library.
+          TB=$(printf '%s' "$ANON" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["timeBucket"])')
+          MB=$(curl -s -o /tmp/month-bucket.json -w '%{http_code}' "http://localhost:2283/api/timeline/bucket?timeBucket=${TB}&count=1000&withStacked=true")
+          [ "$MB" = "200" ] || { echo "month bucket (withStacked) got $MB: $(head -c 200 /tmp/month-bucket.json)"; docker logs --tail 120 immich-smoke; exit 1; }
+          case "$(cat /tmp/month-bucket.json)" in *'"id"'*) ;; *) echo "month bucket payload has no ids: $(head -c 200 /tmp/month-bucket.json)"; exit 1 ;; esac
+          case "$(cat /tmp/month-bucket.json)" in *'"stack"'*) ;; *) echo "month bucket payload has no stack array: $(head -c 200 /tmp/month-bucket.json)"; exit 1 ;; esac
+          echo "public browse: month bucket (withStacked, stack array) serves the grid: OK"
           ACNT=$(curl -fsS -X POST http://localhost:2283/api/search/metadata -H 'Content-Type: application/json' -d '{"size":10}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["assets"]["count"])')
           [ "$ACNT" -ge 1 ] || { echo "anonymous metadata search saw $ACNT assets"; exit 1; }
           echo "public browse: anonymous metadata search sees the library: OK"
