@@ -3,16 +3,15 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to release: upstream tag + fork counter, e.g. v4.0.1-h1 (tree = dispatched ref)'
+        description: 'Version to release: upstream tag + fork counter, e.g. v4.0.1-h2 (always builds main)'
         required: true
         type: string
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
     branches: [main]
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-release
   cancel-in-progress: false
 env:
   REGISTRY: ghcr.io
@@ -37,7 +36,7 @@ jobs:
         working-directory: server
   build-push:
     needs: test
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -51,6 +50,36 @@ jobs:
       - name: Resolve reviewed port revision
         id: source
         run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Validate immutable release version
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - "$RELEASE_VERSION" <<'PY'
+          import json
+          import re
+          import sys
+          version = sys.argv[1]
+          match = re.fullmatch(r'v(\d+\.\d+\.\d+)-h([1-9]\d*)', version)
+          if not match:
+              raise SystemExit('release version must be <upstream>-h<N>')
+          package = json.load(open('server/package.json'))
+          if package['version'] != match.group(1):
+              raise SystemExit(f"release {version} does not match package {package['version']}")
+          print('release version valid:', version)
+          PY
+          set +e
+          git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_VERSION" >/dev/null 2>&1
+          tag_status=$?
+          set -e
+          if [ "$tag_status" -eq 0 ]; then
+            echo "::error::git tag $RELEASE_VERSION already exists"
+            exit 1
+          fi
+          if [ "$tag_status" -ne 2 ]; then
+            echo "::error::could not check remote tag $RELEASE_VERSION (status $tag_status)"
+            exit 1
+          fi
       - name: Pre-pull buildkit image (docker.io anonymous pulls get 429'd on shared runners)
         # setup-buildx bootstraps buildkit from docker.io/moby/buildkit:buildx-stable-1;
         # anonymous pulls from shared runner IPs hit auth.docker.io 429s (hit twice on
@@ -72,12 +101,29 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Reject an existing immutable registry tag
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/immich-sqlite
+          RELEASE_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          set +e
+          output=$(docker manifest inspect "$IMAGE:$RELEASE_VERSION" 2>&1)
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "::error::registry tag $RELEASE_VERSION already exists"
+            exit 1
+          fi
+          if ! printf '%s' "$output" | grep -Eqi 'manifest unknown|no such manifest|not found'; then
+            echo "::error::could not verify registry tag $RELEASE_VERSION: $output"
+            exit 1
+          fi
       - uses: docker/metadata-action@v5.10.0
         id: meta
         with:
           images: ghcr.io/${{ github.repository_owner }}/immich-sqlite
           tags: |
-            type=raw,value={{tag}},enable=${{ github.ref_type == 'tag' }}
             type=raw,value=${{ github.event.inputs.version }},enable=${{ github.event_name == 'workflow_dispatch' }}
       - uses: docker/build-push-action@v6.19.2
         with:
@@ -97,11 +143,13 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
       - name: Smoke test image
         run: |
+          set -euo pipefail
           docker image inspect ghcr.io/${{ github.repository_owner }}/immich-sqlite:${{ steps.meta.outputs.version }} >/dev/null
           docker run --rm --entrypoint "" ghcr.io/${{ github.repository_owner }}/immich-sqlite:${{ steps.meta.outputs.version }} \
             node -e 'const p=require("/usr/src/app/server/package.json"); if(!p.version) process.exit(1); console.log("server pkg version:", p.version)'
           docker run --rm --entrypoint "" ghcr.io/${{ github.repository_owner }}/immich-sqlite:${{ steps.meta.outputs.version }} \
-            test -f /build/www/index.html && echo "web bundle present"
+            test -f /build/www/index.html
+          echo "web bundle present"
           # real boot smoke: server must serve HTTP with zero product config,
           # and the SQLite library DB + embedded queue DB must land on /data
           docker volume create smoke-data
@@ -116,8 +164,10 @@ jobs:
           # the in-image version MUST equal the release version (no deviation from upstream)
           REL="${{ steps.meta.outputs.version }}"; REL="${REL#v}"; REL="${REL%%-h*}"
           curl -fsS http://localhost:2283/api/server/version | python3 -c "import json,sys; d=json.load(sys.stdin); v='{}.{}.{}'.format(d['major'],d['minor'],d['patch']); assert v=='$REL', 'image version '+v+' != release $REL'; print('version match:', v)"
-          docker exec immich-smoke test -f /data/immich.db && echo "library DB on /data volume: OK"
-          docker exec immich-smoke test -f /data/immich-queue.db && echo "queue DB on /data volume: OK"
+          docker exec immich-smoke test -f /data/immich.db
+          echo "library DB on /data volume: OK"
+          docker exec immich-smoke test -f /data/immich-queue.db
+          echo "queue DB on /data volume: OK"
           docker rm -f immich-smoke
           docker volume rm smoke-data
       - name: Smoke script hygiene guard
@@ -246,14 +296,19 @@ jobs:
           curl -fsS --retry 3 --retry-connrefused -X POST http://localhost:2283/api/jobs -H 'Content-Type: application/json' -H "Authorization: Bearer ${TOK}" -d '{"name":"backup-database"}'
           FIN=0
           for i in $(seq 1 40); do
-            if docker logs immich-smoke 2>&1 | grep -q 'Database Backup Finished'; then FIN=1; break; fi
+            LOGS=$(docker logs immich-smoke 2>&1 || true)
+            case "$LOGS" in *'Database Backup Finished'*) FIN=1; break ;; esac
             sleep 3
           done
           if [ "$FIN" != 1 ]; then echo "database backup job did not finish"; docker logs --tail 150 immich-smoke; exit 1; fi
           BK=$(docker exec immich-smoke sh -c "ls /data/backups/*.gz 2>/dev/null || true")
           if [ -z "$BK" ]; then echo "no database backup file produced"; exit 1; fi
           docker exec immich-smoke node -e 'const z=require("zlib"),fs=require("fs");z.gunzipSync(fs.readFileSync(process.argv[1]));console.log("database backup gzip integrity: OK")' "$BK"
-          curl -fsS --retry 3 --retry-connrefused http://localhost:2283/api/admin/database-backups -H "Authorization: Bearer ${TOK}" | grep -q 'immich-db-backup-.*-sqlite.*\.gz' && echo "database backup listed in admin API: OK"
+          BACKUP_LIST=$(curl -fsS --retry 3 --retry-connrefused http://localhost:2283/api/admin/database-backups -H "Authorization: Bearer ${TOK}")
+          case "$BACKUP_LIST" in
+            *immich-db-backup-*-sqlite*.gz*) echo "database backup listed in admin API: OK" ;;
+            *) echo "database backup missing from admin API"; exit 1 ;;
+          esac
           docker rm -f immich-smoke
           docker volume rm smoke-data
       - name: Publish verified image
