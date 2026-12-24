@@ -9,6 +9,7 @@ import { SystemMetadataRepository } from 'src/repositories/system-metadata.repos
 import { type DB } from 'src/schema/index.js';
 import { createSqliteKysely, getKyselyConfig } from 'src/utils/database.js';
 import { bootstrapSqliteSchema } from 'src/utils/sqlite-database.js';
+import { bootstrapWorkers, withSqliteBusyRetry } from 'src/workers/bootstrap.js';
 
 /** Manages worker lifecycle */
 class Workers {
@@ -20,24 +21,15 @@ class Workers {
 
   /** Boot all enabled workers */
   async bootstrap() {
-    const isMaintenanceMode = await this.withBusyRetry(() => this.isMaintenanceMode());
     const { workers } = new ConfigRepository().getEnv();
-
-    if (!isMaintenanceMode) {
-      await this.withBusyRetry(() => this.waitForFreeLock());
-    }
-
-    // API and microservices both run DatabaseService's bootstrap hook. Migrate
-    // once here, before either worker starts, so their later calls are no-ops.
-    await this.withBusyRetry(() => this.migrateSchema());
-
-    if (isMaintenanceMode) {
-      this.startWorker(ImmichWorker.Maintenance);
-    } else {
-      for (const worker of workers) {
-        this.startWorker(worker);
-      }
-    }
+    await bootstrapWorkers({
+      workers,
+      isMaintenanceMode: () => this.isMaintenanceMode(),
+      waitForFreeLock: () => this.waitForFreeLock(),
+      migrateSchema: () => this.migrateSchema(),
+      withBusyRetry: withSqliteBusyRetry,
+      startWorker: (worker) => this.startWorker(worker),
+    });
   }
 
   private async isMaintenanceMode(): Promise<boolean> {
@@ -72,24 +64,6 @@ class Workers {
     } finally {
       await kysely.destroy();
     }
-  }
-
-  private async withBusyRetry<T>(callback: () => Promise<T>): Promise<T> {
-    const retryDeadline = Date.now() + 60_000;
-    let attempt = 0;
-    while (Date.now() < retryDeadline) {
-      attempt++;
-      try {
-        return await callback();
-      } catch (error) {
-        if ((error as { code?: string }).code !== 'SQLITE_BUSY' || Date.now() >= retryDeadline) {
-          throw error;
-        }
-        console.error(`SQLite initialization attempt ${attempt} was busy; retrying`, error);
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      }
-    }
-    throw new Error('SQLite initialization retry deadline exceeded');
   }
 
   private async waitForFreeLock() {
