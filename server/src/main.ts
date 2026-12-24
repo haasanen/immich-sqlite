@@ -7,7 +7,8 @@ import { DatabaseLock, ExitCode, ImmichWorker, LogLevel, SystemMetadataKey } fro
 import { ConfigRepository } from 'src/repositories/config.repository.js';
 import { SystemMetadataRepository } from 'src/repositories/system-metadata.repository.js';
 import { type DB } from 'src/schema/index.js';
-import { getKyselyConfig } from 'src/utils/database.js';
+import { createSqliteKysely, getKyselyConfig } from 'src/utils/database.js';
+import { bootstrapSqliteSchema } from 'src/utils/sqlite-database.js';
 
 /** Manages worker lifecycle */
 class Workers {
@@ -19,14 +20,20 @@ class Workers {
 
   /** Boot all enabled workers */
   async bootstrap() {
-    const isMaintenanceMode = await this.isMaintenanceMode();
+    const isMaintenanceMode = await this.withBusyRetry(() => this.isMaintenanceMode());
     const { workers } = new ConfigRepository().getEnv();
+
+    if (!isMaintenanceMode) {
+      await this.withBusyRetry(() => this.waitForFreeLock());
+    }
+
+    // API and microservices both run DatabaseService's bootstrap hook. Migrate
+    // once here, before either worker starts, so their later calls are no-ops.
+    await this.withBusyRetry(() => this.migrateSchema());
 
     if (isMaintenanceMode) {
       this.startWorker(ImmichWorker.Maintenance);
     } else {
-      await this.waitForFreeLock();
-
       for (const worker of workers) {
         this.startWorker(worker);
       }
@@ -54,34 +61,67 @@ class Workers {
     }
   }
 
+  private async migrateSchema() {
+    const { database } = new ConfigRepository().getEnv();
+    if (database.skipMigrations) return;
+
+    const kysely = createSqliteKysely<DB>(database.config);
+    try {
+      console.log('Applying SQLite schema in supervisor');
+      await bootstrapSqliteSchema(kysely);
+    } finally {
+      await kysely.destroy();
+    }
+  }
+
+  private async withBusyRetry<T>(callback: () => Promise<T>): Promise<T> {
+    const retryDeadline = Date.now() + 60_000;
+    let attempt = 0;
+    while (Date.now() < retryDeadline) {
+      attempt++;
+      try {
+        return await callback();
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'SQLITE_BUSY' || Date.now() >= retryDeadline) {
+          throw error;
+        }
+        console.error(`SQLite initialization attempt ${attempt} was busy; retrying`, error);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+    throw new Error('SQLite initialization retry deadline exceeded');
+  }
+
   private async waitForFreeLock() {
     const { database } = new ConfigRepository().getEnv();
     const kysely = new Kysely<DB>(getKyselyConfig(database.config));
 
-    let isLocked = false;
-    while (!isLocked) {
-      isLocked = await kysely.connection().execute(async (conn) => {
-        const { rows } = await sql<{
-          pg_try_advisory_lock: boolean;
-        }>`SELECT pg_try_advisory_lock(${DatabaseLock.MaintenanceOperation}) as pg_try_advisory_lock`.execute(conn);
+    try {
+      let isLocked = false;
+      while (!isLocked) {
+        isLocked = await kysely.connection().execute(async (conn) => {
+          const { rows } = await sql<{
+            pg_try_advisory_lock: boolean;
+          }>`SELECT pg_try_advisory_lock(${DatabaseLock.MaintenanceOperation}) as pg_try_advisory_lock`.execute(conn);
 
-        const isLocked = rows[0].pg_try_advisory_lock;
+          const isLocked = rows[0].pg_try_advisory_lock;
 
-        if (isLocked) {
-          await sql`SELECT pg_advisory_unlock(${DatabaseLock.MaintenanceOperation}) as pg_advisory_unlock`.execute(
-            conn,
-          );
+          if (isLocked) {
+            await sql`SELECT pg_advisory_unlock(${DatabaseLock.MaintenanceOperation}) as pg_advisory_unlock`.execute(
+              conn,
+            );
+          }
+
+          return isLocked;
+        });
+
+        if (!isLocked) {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
         }
-
-        return isLocked;
-      });
-
-      if (!isLocked) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
       }
+    } finally {
+      await kysely.destroy();
     }
-
-    await kysely.destroy();
   }
 
   /**
