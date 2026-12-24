@@ -184,7 +184,7 @@ const resolveStarColumns = (table: string, stmt: string, depth = 0): string[] =>
     for (const item of splitTopLevel(m[1])) {
       const t = item.trim();
       if (/\*\s*$/.test(t)) continue;
-      const q = t.match(/^("[\w_]+")\."([\w_]+)"(?:\s+as\s+"([^"]+)")?$/i);
+      const q = /^("[\w_]+")\."([\w_]+)"(?:\s+as\s+"([^"]+)")?$/i.exec(t);
       if (q) extras.push(q[3] ?? q[2]);
     }
     const res = [...new Set([...baseCols, ...extras])];
@@ -196,28 +196,28 @@ const resolveStarColumns = (table: string, stmt: string, depth = 0): string[] =>
 
 const parseItem = (rawItem: string): ParsedSelect => {
   const item = rawItem.trim();
-  const m = item.match(/\bas\s+"([^"]+)"\s*$/i);
+  const m = /\bas\s+"([^"]+)"\s*$/i.exec(item);
   if (m) {
     const alias = m[1];
     const expr = item.slice(0, m.index).trim();
     return { kind: 'aliased', expr, alias };
   }
-  const bare = item.match(/^("[\w_]+"\.)?"([\w_]+)"$/);
+  const bare = /^("[\w_]+"\.)?"([\w_]+)"$/.exec(item);
   if (bare) return { kind: 'col', col: bare[1] ? `${bare[1].slice(1, -2)}.${bare[2]}` : bare[2] };
-  const star = item.match(/^("[\w_]+")?\.?\*$/);
+  const star = /^("[\w_]+")?\.?\*$/.exec(item);
   if (star) return { kind: 'star', table: star[1] ? unquote(star[1]) : '' };
   return { kind: 'raw', expr: item };
 };
 
 const buildObjectExpr = (selectList: string, fromClause: string, stmt: string): string => {
   const items = splitTopLevel(selectList).map(parseItem);
-  let table = fromClause.match(/\bfrom\s+("[\w_]+")(?:\s+as\s+("[\w_]+"))?/i);
+  let table = /\bfrom\s+("[\w_]+")(?:\s+as\s+("[\w_]+"))?/i.exec(fromClause);
   if (!table) {
     // `from (select 1) as "dummy"` (PG lateral-context relations, e.g.
     // withVideoStream): every select item is explicitly qualified against
     // tables from the enclosing query, which SQLite resolves via subquery
     // correlation. Accept the derived-table FROM and keep refs verbatim.
-    table = /\bfrom\s+\(/i.test(fromClause) ? fromClause.match(/\bfrom\s+\([^)]*\)\s*(?:as\s+("[\w_]+"))?/i) : null;
+    table = /\bfrom\s+\(/i.test(fromClause) ? /\bfrom\s+\([^)]*\)\s*(?:as\s+("[\w_]+"))?/i.exec(fromClause) : null;
     if (!table) {
       throw new Error(`sqlite json helper: cannot parse from clause: ${fromClause.slice(0, 80)}`);
     }
@@ -301,7 +301,7 @@ const buildObjectExpr = (selectList: string, fromClause: string, stmt: string): 
   }
   if (!expr) expr = `json_object()`;
   for (const i of allComposed as (ParsedSelect & { kind: 'raw' })[]) {
-    const alias = i.expr.match(/\bas\s+"([^"]+)"\s*$/i)?.[1];
+    const alias = /\bas\s+"([^"]+)"\s*$/i.exec(i.expr)?.[1];
     if (!alias) throw new Error(`sqlite json helper: uncomposable select item: ${i.expr.slice(0, 60)}`);
     let exprText = i.expr.replace(/\s+as\s+"[^"]+"\s*$/i, '').trim();
     exprText = exprText.replace(SQLJSON_MARK, '').trim();
@@ -313,7 +313,7 @@ const buildObjectExpr = (selectList: string, fromClause: string, stmt: string): 
 const sql_lit = (s: string) => `'${s.replaceAll("'", "''")}'`;
 
 const splitSql = (stmt: string): { selectList: string; rest: string } => {
-  const m = stmt.match(/^select\s+/i);
+  const m = /^select\s+/i.exec(stmt);
   if (!m) throw new Error(`sqlite json helper: not a select: ${stmt.slice(0, 60)}`);
   const after = stmt.slice(m[0].length);
   // find the depth-0 FROM (nested selects in the select list contain their own)
@@ -392,7 +392,7 @@ export function sqliteJsonObjectFromAlias(
   for (const c of columnsOf(baseTable)) {
     const t = types.get(c) ?? '';
     const valueExpr = /bytea|vector/.test(t)
-      ? String.raw`('\x' || hex("${alias}"."${c}"))`
+      ? String.raw`(case when "${alias}"."${c}" is null then null else '\x' || hex("${alias}"."${c}") end)`
       : /bool/i.test(t)
         ? `(case when jbool("${alias}"."${c}") is null then null else json(case when jbool("${alias}"."${c}")=1 then 'true' else 'false' end) end)`
         : `jval("${alias}"."${c}")`;
@@ -456,7 +456,7 @@ export function sqliteRowObjectSql(table: string, guardColumn: string, schemaTab
   for (const c of cols) {
     const t = types.get(c) ?? '';
     const v = /bytea|vector/.test(t)
-      ? String.raw`('\x' || hex("${table}"."${c}"))`
+      ? String.raw`(case when "${table}"."${c}" is null then null else '\x' || hex("${table}"."${c}") end)`
       : /bool/i.test(t)
         ? `(case when jbool("${table}"."${c}") is null then null else json(case when jbool("${table}"."${c}")=1 then 'true' else 'false' end) end)`
         : `jval("${table}"."${c}")`;

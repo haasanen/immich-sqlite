@@ -2,13 +2,17 @@ import { BadRequestException, ForbiddenException, Injectable, UnauthorizedExcept
 import { parseCookie } from 'cookie';
 import { DateTime } from 'luxon';
 import { IncomingHttpHeaders } from 'node:http';
-import { LOGIN_DUMMY_HASH, LOGIN_URL, MOBILE_REDIRECT, SALT_ROUNDS } from 'src/constants.js';
+import { AUTH_CODE_TTL, LOGIN_DUMMY_HASH, LOGIN_URL, MOBILE_REDIRECT, SALT_ROUNDS } from 'src/constants.js';
 import { AuthSharedLink, AuthUser, UserAdmin } from 'src/database.js';
 import {
+  AuthCodeCreateDto,
+  AuthCodeExchangeDto,
+  AuthCodeResponseDto,
   AuthDto,
   AuthStatusResponseDto,
   ChangePasswordDto,
   LoginCredentialDto,
+  LoginResponseDto,
   LogoutResponseDto,
   OAuthBackchannelLogoutDto,
   OAuthCallbackDto,
@@ -23,13 +27,14 @@ import {
 } from 'src/dtos/auth.dto.js';
 import { SystemConfig, defaults } from 'src/dtos/config.dto.js';
 import { UserAdminResponseDto, mapUserAdmin } from 'src/dtos/user.dto.js';
-import { AuthType, ImmichCookie, ImmichHeader, ImmichQuery, JobName, Permission } from 'src/enum.js';
+import { AuthChallengeType, AuthType, ImmichCookie, ImmichHeader, ImmichQuery, JobName, Permission } from 'src/enum.js';
 import { OAuthConfig, OAuthRawProfile } from 'src/repositories/oauth.repository.js';
+import { Resource } from 'src/resource-paths.js';
 import { BaseService } from 'src/services/base.service.js';
 import { isGranted } from 'src/utils/access.js';
 import { generateProfileImage } from 'src/utils/profile-image.js';
 import { isPublicBrowse, isPublicBrowseRead } from 'src/utils/public-browse.js';
-import { getUserAgentDetails } from 'src/utils/request.js';
+import { getUserAgentDetails, isCrossOriginRequest } from 'src/utils/request.js';
 
 export interface LoginDetails {
   isSecure: boolean;
@@ -76,6 +81,41 @@ export class AuthService extends BaseService {
     }
 
     return this.createLoginResponse(user, details);
+  }
+
+  async createCode(auth: AuthDto, dto: AuthCodeCreateDto): Promise<AuthCodeResponseDto> {
+    if (!auth.session) {
+      throw new BadRequestException('This endpoint can only be used with a session token');
+    }
+
+    const code = this.cryptoRepository.randomBytesAsText(32);
+    await this.authChallengeRepository.create({
+      type: AuthChallengeType.AppLogin,
+      challenge: this.hashCode(code),
+      userId: auth.user.id,
+      codeChallenge: dto.codeChallenge,
+      expiresAt: DateTime.now().plus(AUTH_CODE_TTL).toJSDate(),
+    });
+
+    return { code };
+  }
+
+  async exchangeCode(dto: AuthCodeExchangeDto, loginDetails: LoginDetails): Promise<LoginResponseDto> {
+    const record = await this.authChallengeRepository.consume({
+      type: AuthChallengeType.AppLogin,
+      challenge: this.hashCode(dto.code),
+      codeChallenge: this.hashCode(dto.codeVerifier),
+    });
+    const user = record?.userId ? await this.userRepository.get(record.userId, {}) : undefined;
+    if (!user) {
+      throw new UnauthorizedException('Invalid code');
+    }
+
+    return this.createLoginResponse(user, loginDetails);
+  }
+
+  private hashCode(value: string) {
+    return this.cryptoRepository.hashSha256(value).toString('base64url');
   }
 
   async logout(auth: AuthDto, authType: AuthType): Promise<LogoutResponseDto> {
@@ -147,6 +187,7 @@ export class AuthService extends BaseService {
       currentSessionId: auth.session?.id,
       invalidateSessions: dto.invalidateSessions,
     });
+    this.resourceRepository.send({ userIds: [user.id], changed: [Resource.myUser(), Resource.sessions()] });
 
     return mapUserAdmin(updatedUser);
   }
@@ -163,6 +204,7 @@ export class AuthService extends BaseService {
 
     const hashed = await this.cryptoRepository.hashBcrypt(pinCode, SALT_ROUNDS);
     await this.userRepository.update(auth.user.id, { pinCode: hashed });
+    this.resourceRepository.send({ userIds: [auth.user.id], changed: [Resource.authStatus()] });
   }
 
   async resetPinCode(auth: AuthDto, dto: PinCodeResetDto) {
@@ -171,6 +213,7 @@ export class AuthService extends BaseService {
 
     await this.userRepository.update(auth.user.id, { pinCode: null });
     await this.sessionRepository.lockAll(auth.user.id);
+    this.resourceRepository.send({ userIds: [auth.user.id], changed: [Resource.authStatus()] });
   }
 
   async changePinCode(auth: AuthDto, dto: PinCodeChangeDto) {
@@ -215,9 +258,10 @@ export class AuthService extends BaseService {
   }
 
   async authenticate({ headers, queryParams, metadata }: ValidateRequest): Promise<AuthDto> {
+    const { adminRoute, sharedLinkRoute, uri, method } = metadata;
     let authDto: AuthDto;
     try {
-      authDto = await this.validate({ headers, queryParams });
+      authDto = await this.validate({ headers, queryParams, method });
     } catch (error) {
       if (!(error instanceof UnauthorizedException)) {
         throw error;
@@ -228,7 +272,6 @@ export class AuthService extends BaseService {
       }
       authDto = publicBrowseAuth;
     }
-    const { adminRoute, sharedLinkRoute, uri } = metadata;
     const requestedPermission = metadata.permission ?? Permission.All;
 
     if (!authDto.user.isAdmin && adminRoute) {
@@ -252,11 +295,7 @@ export class AuthService extends BaseService {
     return authDto;
   }
 
-  /**
-  Fork feature (src/utils/public-browse.ts): serve anonymous read requests
-  as the library owner so the web root opens straight into the gallery.
-  Returns null to keep the 401 whenever the request is not eligible.
-  */
+  /** Serve anonymous read requests as the library owner in product builds. */
   private async tryPublicBrowse(
     { headers, queryParams }: { headers: IncomingHttpHeaders; queryParams: Record<string, string> },
     metadata: ValidateRequest['metadata'],
@@ -277,30 +316,30 @@ export class AuthService extends BaseService {
       this.getCookieToken(headers) ||
       headers[ImmichHeader.ApiKey] ||
       queryParams[ImmichQuery.ApiKey];
-
     if (credential) {
-      // a bad or expired credential must reach the login screen instead of
-      // silently downgrading the visitor to the anonymous browse persona
+      // A bad or expired credential must not be downgraded to anonymous access.
       return null;
     }
 
     const user = await this.userRepository.getAdmin();
     if (!user) {
-      // no owner exists yet: this server is still in the setup flow
       return null;
     }
-
     return { user };
   }
 
-  private async validate({ headers, queryParams }: Omit<ValidateRequest, 'metadata'>): Promise<AuthDto> {
+  private async validate({
+    headers,
+    queryParams,
+    method,
+  }: Omit<ValidateRequest, 'metadata'> & { method?: string }): Promise<AuthDto> {
     const shareKey = (headers[ImmichHeader.SharedLinkKey] || queryParams[ImmichQuery.SharedLinkKey]) as string;
     const shareSlug = (headers[ImmichHeader.SharedLinkSlug] || queryParams[ImmichQuery.SharedLinkSlug]) as string;
-    const session = (headers[ImmichHeader.UserToken] ||
+    const explicitSession = (headers[ImmichHeader.UserToken] ||
       headers[ImmichHeader.SessionToken] ||
       queryParams[ImmichQuery.SessionKey] ||
-      this.getBearerToken(headers) ||
-      this.getCookieToken(headers)) as string;
+      this.getBearerToken(headers)) as string;
+    const session = explicitSession || this.getCookieToken(headers);
     const apiKey = (headers[ImmichHeader.ApiKey] || queryParams[ImmichQuery.ApiKey]) as string;
 
     if (shareKey) {
@@ -312,7 +351,14 @@ export class AuthService extends BaseService {
     }
 
     if (session) {
-      return this.validateSession(session, headers);
+      if (!explicitSession && isCrossOriginRequest(headers, method)) {
+        this.logger.warn(
+          `Blocked cross-origin request: origin=${headers.origin}, host=${headers.host}, sec-fetch-site=${headers['sec-fetch-site']}`,
+        );
+        throw new ForbiddenException('Cross-origin request blocked');
+      }
+
+      return this.validateSession(session, headers, !!explicitSession);
     }
 
     if (apiKey) {
@@ -493,6 +539,7 @@ export class AuthService extends BaseService {
     }
 
     const user = await this.userRepository.update(auth.user.id, { oauthId });
+    this.resourceRepository.send({ userIds: [auth.user.id], changed: [Resource.myUser()] });
     return mapUserAdmin(user);
   }
 
@@ -502,6 +549,7 @@ export class AuthService extends BaseService {
     }
 
     const user = await this.userRepository.update(auth.user.id, { oauthId: null });
+    this.resourceRepository.send({ userIds: [auth.user.id], changed: [Resource.myUser()] });
     return mapUserAdmin(user);
   }
 
@@ -605,7 +653,7 @@ export class AuthService extends BaseService {
     return this.cryptoRepository.compareBcrypt(inputSecret, existingHash);
   }
 
-  private async validateSession(token: string, headers: IncomingHttpHeaders): Promise<AuthDto> {
+  private async validateSession(token: string, headers: IncomingHttpHeaders, explicit: boolean): Promise<AuthDto> {
     const hashed = this.cryptoRepository.hashSha256(token);
     const session = await this.sessionRepository.getByToken(hashed);
     if (session?.user) {
@@ -642,6 +690,7 @@ export class AuthService extends BaseService {
         session: {
           id: session.id,
           hasElevatedPermission,
+          explicit,
         },
       };
     }
@@ -660,6 +709,7 @@ export class AuthService extends BaseService {
     await this.sessionRepository.update(auth.session.id, {
       pinExpiresAt: DateTime.now().plus({ minutes: 15 }).toJSDate(),
     });
+    this.resourceRepository.send({ userIds: [auth.user.id], changed: [Resource.authStatus()] });
   }
 
   async lockSession(auth: AuthDto): Promise<void> {
@@ -668,6 +718,7 @@ export class AuthService extends BaseService {
     }
 
     await this.sessionRepository.update(auth.session.id, { pinExpiresAt: null });
+    this.resourceRepository.send({ userIds: [auth.user.id], changed: [Resource.authStatus()] });
   }
 
   private async syncOAuthClaims(user: UserAdmin, profile: OAuthProfile, oauth: OAuthClaimsConfig): Promise<UserAdmin> {

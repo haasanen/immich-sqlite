@@ -15,6 +15,7 @@ export class AssetUploadInterceptor implements NestInterceptor {
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
     const res = context.switchToHttp().getResponse<Response<AssetMediaResponseDto>>();
 
+    this.service.requireBrowseOnlyDisabled();
     const checksum = fromMaybeArray(req.headers[ImmichHeader.Checksum]);
     const response = await this.service.getUploadAssetIdByChecksum(req.user, checksum);
     if (response) {

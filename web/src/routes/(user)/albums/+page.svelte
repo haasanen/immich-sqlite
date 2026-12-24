@@ -1,6 +1,6 @@
 <script lang="ts">
   import { scrollMemory } from '#lib/actions/scroll-memory.svelte.ts';
-  import Albums from '#lib/components/album-page/AlbumsList.svelte';
+  import AlbumsList from '#lib/components/album-page/AlbumsList.svelte';
   import UserPageLayout from '#lib/components/layouts/UserPageLayout.svelte';
   import EmptyPlaceholder from '#lib/components/shared-components/EmptyPlaceholder.svelte';
   import GroupTab from '#lib/elements/GroupTab.svelte';
@@ -51,7 +51,7 @@
     </div>
   </div>
 
-  <Albums
+  <AlbumsList
     ownedAlbums={queries.ownedAlbums.data}
     sharedAlbums={queries.sharedAlbums.data}
     userSettings={$albumViewSettings}
@@ -66,5 +66,5 @@
         class="mx-auto mt-10"
       />
     {/snippet}
-  </Albums>
+  </AlbumsList>
 </UserPageLayout>

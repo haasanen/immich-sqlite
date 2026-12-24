@@ -1,0 +1,53 @@
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 7e96fe66a4a46de51f28c471b2cda3cf685c9b6d..6513f8f0ff17205b9a63f3569ac22a19ffc2a2bd 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1,4 +1,3 @@
+-export * from './connections/postgres-connection.js';
+ export * from './decorators/after-delete.decorator.js';
+ export * from './decorators/after-insert.decorator.js';
+ export * from './decorators/after-update.decorator.js';
+diff --git a/dist/index.js b/dist/index.js
+index b0751d7d287760d86d994d2729bd03f71ed6a8d8..d600dea71cf1acd5862c5fc3c4205e00e5f1ec5b 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,10 +1,7 @@
+-import { parse } from "pg-connection-string";
+-import postgres from "postgres";
+ import { Graph, depthFirstSearch, hasCycle } from "graph-data-structure";
+ import { createHash } from "node:crypto";
+ import { Kysely, sql } from "kysely";
+ import { FileMigrationProvider, Migrator as Migrator$1 } from "kysely/migration";
+-import { PostgresJSDialect } from "kysely-postgres-js";
+ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+ import { readdir } from "node:fs/promises";
+ import { basename, dirname, extname, join, parse as parse$1 } from "node:path";
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index fabf261499908c24e05bdb7d6b407d34d9c04169..993d5a1f4cf013e10aceedc83e994616c97f5d85 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -1,6 +1,6 @@
+ import { Kysely, ColumnType as KyselyColumnType } from 'kysely';
+-import { SSLConfig } from 'pg-connection-string';
+-import { Notice } from 'postgres';
++type SSLConfig = Record<string, unknown>;
++type Notice = unknown;
+ import { ProcessorContext } from './contexts/processor-context.js';
+ import { ReaderContext } from './contexts/reader-context.js';
+ import { NamingInterface } from './naming/naming.interface.js';
+diff --git a/package.json b/package.json
+index accb74b9508c7a8974084fe53a19a021d8ecb7c6..b5a009d3801181eb58eafa074383fe77468ec856 100644
+--- a/package.json
++++ b/package.json
+@@ -24,10 +24,7 @@
+   "dependencies": {
+     "commander": "^15.0.0",
+     "graph-data-structure": "^4.5.0",
+-    "kysely": "^0.29.0",
+-    "kysely-postgres-js": "^5.0.0",
+-    "pg-connection-string": "^2.11.0",
+-    "postgres": "^4.0.0"
++    "kysely": "^0.29.0"
+   },
+   "devDependencies": {
+     "publint": "^0.3.0",

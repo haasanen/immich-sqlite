@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to release: upstream tag + fork counter, e.g. v3.3.5-h1 (tree = main)'
+        description: 'Version to release: upstream tag + fork counter, e.g. v4.0.1-h1 (tree = dispatched ref)'
         required: true
         type: string
   push:
@@ -24,6 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4.4.0
         with:
+          # Release jobs always test and build the reviewed fork port on main.
+          # An upstream tag commit is not the fork's SQLite port tree.
+          ref: main
           submodules: recursive
       - uses: jdx/mise-action@v3.6.3
       - name: Unit tests (install + format + lint + typecheck + unit, chained by mise)
@@ -42,9 +45,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4.4.0
         with:
-          # Fork rule: our build is ALWAYS main's tree (the upstream port);
-          # the version tag is upstream's own number. Never build the tag commit.
+          # Never build an upstream tag commit: main contains the reviewed port.
           ref: main
+          submodules: recursive
+      - name: Resolve reviewed port revision
+        id: source
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Pre-pull buildkit image (docker.io anonymous pulls get 429'd on shared runners)
         # setup-buildx bootstraps buildkit from docker.io/moby/buildkit:buildx-stable-1;
         # anonymous pulls from shared runner IPs hit auth.docker.io 429s (hit twice on
@@ -77,19 +83,21 @@ jobs:
         with:
           context: .
           file: server/Dockerfile
-          push: true
+          # Load locally for smoke tests; publish only after every gate passes.
+          push: false
+          load: true
           platforms: linux/amd64
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
             BUILD_ID=${{ github.run_id }}
             BUILD_IMAGE=ghcr.io/${{ github.repository_owner }}/immich-sqlite
-            BUILD_SOURCE_REF=${{ github.ref_name }}
-            BUILD_SOURCE_COMMIT=${{ github.sha }}
+            BUILD_SOURCE_REF=main
+            BUILD_SOURCE_COMMIT=${{ steps.source.outputs.commit }}
           tags: ${{ steps.meta.outputs.tags }}
       - name: Smoke test image
         run: |
-          docker pull ghcr.io/${{ github.repository_owner }}/immich-sqlite:${{ steps.meta.outputs.version }}
+          docker image inspect ghcr.io/${{ github.repository_owner }}/immich-sqlite:${{ steps.meta.outputs.version }} >/dev/null
           docker run --rm --entrypoint "" ghcr.io/${{ github.repository_owner }}/immich-sqlite:${{ steps.meta.outputs.version }} \
             node -e 'const p=require("/usr/src/app/server/package.json"); if(!p.version) process.exit(1); console.log("server pkg version:", p.version)'
           docker run --rm --entrypoint "" ghcr.io/${{ github.repository_owner }}/immich-sqlite:${{ steps.meta.outputs.version }} \
@@ -117,7 +125,7 @@ jobs:
           # guards against a real failure class: a masked secret placeholder
           # (literal Bearer-space-asteriskasteriskasterisk) written into this file by
           # an editing tool. Bracketed regex; any literal masked header fails CI here.
-          if grep -qE 'Bearer [*][*][*]' .github/workflows/fork-build.yml; then
+          if grep -qE 'Bearer [*]{3}|Cookie: [^ ]*[*]{3}' .github/workflows/fork-build.yml; then
             echo "literal masked secret found in workflow smoke headers"; exit 1
           fi
           echo "workflow smoke headers clean: OK"
@@ -159,6 +167,14 @@ jobs:
           else
             echo "upload not blocked by browse-only invariant (code $upcode): $(head -c 200 upresp.json)"; exit 1
           fi
+          for endpoint in /api/users/profile-image /api/admin/database-backups/upload; do
+            upcode=$(curl -s -o upresp.json -w '%{http_code}' -X POST "http://localhost:2283$endpoint" -H "Authorization: Bearer $TOK" -F 'file=@smoke-ext/photo.jpg')
+            if [ "$upcode" = "400" ] && grep -q 'browse-only' upresp.json; then
+              echo "browse-only: $endpoint rejected upload: OK"
+            else
+              echo "$endpoint not blocked by browse-only invariant (code $upcode): $(head -c 200 upresp.json)"; exit 1
+            fi
+          done
           thumb=""
           for i in $(seq 1 12); do
             code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:2283/api/assets/$ASSET/thumbnail?size=thumbnail" -H "Authorization: Bearer $TOK")
@@ -240,3 +256,5 @@ jobs:
           curl -fsS --retry 3 --retry-connrefused http://localhost:2283/api/admin/database-backups -H "Authorization: Bearer ${TOK}" | grep -q 'immich-db-backup-.*-sqlite.*\.gz' && echo "database backup listed in admin API: OK"
           docker rm -f immich-smoke
           docker volume rm smoke-data
+      - name: Publish verified image
+        run: docker push ghcr.io/${{ github.repository_owner }}/immich-sqlite:${{ steps.meta.outputs.version }}

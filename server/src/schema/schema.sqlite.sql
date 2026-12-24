@@ -35,6 +35,7 @@ create table "album" (
   "description" text,
   "deletedAt" text,
   "isActivityEnabled" integer not null default 1,
+  "isPinned" integer not null default 0,
   "order" text not null default 'desc',
   "updateId" text not null default (uuidv7()),
   constraint "album_albumThumbnailAssetId_fkey" foreign key ("albumThumbnailAssetId") references "asset" ("id") on delete SET NULL on update CASCADE
@@ -165,7 +166,7 @@ create table "asset" (
 create index "asset_id_timeline_notDeleted_idx" on "asset" ("id") where visibility = 'timeline' AND "deletedAt" IS NULL;
 create index "asset_ownerId_updateId_idx" on "asset" ("ownerId", "updateId");
 create index "asset_id_stackId_idx" on "asset" ("id", "stackId");
-create index "asset_originalPath_libraryId_idx" on "asset" ("originalPath", "libraryId");
+create index "asset_libraryId_originalPath_idx" on "asset" ("libraryId", "originalPath", "id", "isOffline", "isExternal", "status", "fileModifiedAt");
 create unique index "asset_ownerId_libraryId_checksum_idx" on "asset" ("ownerId", "libraryId", "checksum") where "libraryId" IS NOT NULL;
 create unique index "UQ_assets_owner_checksum" on "asset" ("ownerId", "checksum") where "libraryId" IS NULL;
 create index "asset_ownerId_idx" on "asset" ("ownerId");
@@ -404,6 +405,7 @@ create table "asset_video" (
   "bitrate" integer not null,
   "frameCount" integer not null,
   "timeBase" integer not null,
+  "timeBaseNum" integer not null,
   "index" integer not null,
   "profile" integer,
   "level" integer,
@@ -417,6 +419,7 @@ create table "asset_video" (
   "formatName" text not null,
   "formatLongName" text not null,
   "pixelFormat" text not null,
+  "isFragmented" integer not null default 0,
   constraint "asset_video_assetId_fkey" foreign key ("assetId") references "asset" ("id") on delete CASCADE
 );
 
@@ -425,6 +428,7 @@ create table "auth_challenge" (
   "type" text not null,
   "challenge" text not null unique,
   "userId" text,
+  "codeChallenge" text,
   "createdAt" text not null default (now_iso()),
   "expiresAt" text not null,
   constraint "auth_challenge_userId_fkey" foreign key ("userId") references "user" ("id") on delete CASCADE on update CASCADE,
@@ -808,6 +812,7 @@ create table "session_sync_checkpoint" (
   "updatedAt" text not null default (now_iso()),
   "ack" text not null,
   "updateId" text not null default (uuidv7()),
+  "isPendingReset" integer not null default 0,
   constraint "session_sync_checkpoint_sessionId_fkey" foreign key ("sessionId") references "session" ("id") on delete CASCADE on update CASCADE,
   primary key ("sessionId", "type")
 );
@@ -1073,10 +1078,10 @@ create index "workflow_step_workflowId_idx" on "workflow_step" ("workflowId");
 create index "workflow_step_pluginMethodId_idx" on "workflow_step" ("pluginMethodId");
 
 create trigger "activity_updated_at_update" after update on "activity" for each row when new."updatedAt" is old."updatedAt" begin
-  update "activity" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "activity"."id" = new."id";
+  update "activity" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "activity"."id" = new."id";
 end;
 create trigger "album_updated_at_update" after update on "album" for each row when new."updatedAt" is old."updatedAt" begin
-  update "album" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "album"."id" = new."id";
+  update "album" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "album"."id" = new."id";
 end;
 create trigger "album_asset_album_asset_delete_audit_delete" after delete on "album_asset" for each row when audit_hop('album_asset') <= 1 begin
   insert into album_asset_audit ("albumId", "assetId")
@@ -1084,7 +1089,7 @@ create trigger "album_asset_album_asset_delete_audit_delete" after delete on "al
      where exists (select 1 from "album" where "album"."id" = old."albumId");
 end;
 create trigger "album_asset_updated_at_update" after update on "album_asset" for each row when new."updatedAt" is old."updatedAt" begin
-  update "album_asset" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "album_asset"."albumId" = new."albumId" and "album_asset"."assetId" = new."assetId";
+  update "album_asset" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "album_asset"."albumId" = new."albumId" and "album_asset"."assetId" = new."assetId";
 end;
 create trigger "album_user_album_user_delete_delete" after delete on "album_user" for each row begin
   delete from "album" where "album"."id" = old."albumId" and not exists (select "albumId" from "album_user" where "album_user"."albumId" = "album"."id" and "album_user"."role" = 'owner');
@@ -1096,13 +1101,13 @@ create trigger "album_user_album_user_delete_audit_delete" after delete on "albu
      where exists (select 1 from "album" where "album"."id" = old."albumId");
 end;
 create trigger "album_user_album_user_after_insert_insert" after insert on "album_user" for each row begin
-  update "album" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "id" = new."albumId" and new."role" <> 'owner';
+  update "album" set "updatedAt" = clock_timestamp((select "updatedAt" from "album" where "id" = new."albumId")), "updateId" = uuidv7() where "id" = new."albumId" and new."role" <> 'owner';
 end;
 create trigger "album_user_updated_at_update" after update on "album_user" for each row when new."updatedAt" is old."updatedAt" begin
-  update "album_user" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "album_user"."albumId" = new."albumId" and "album_user"."userId" = new."userId";
+  update "album_user" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "album_user"."albumId" = new."albumId" and "album_user"."userId" = new."userId";
 end;
 create trigger "api_key_updated_at_update" after update on "api_key" for each row when new."updatedAt" is old."updatedAt" begin
-  update "api_key" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "api_key"."id" = new."id";
+  update "api_key" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "api_key"."id" = new."id";
 end;
 create trigger "asset_asset_face_update_asset_state_update" after update on "asset" for each row when old."ownerId" is not new."ownerId" or old."visibility" is not new."visibility" or old."deletedAt" is not new."deletedAt" begin
   update "asset_face" set "ownerId" = new."ownerId", "assetVisibility" = new."visibility", "assetDeletedAt" = new."deletedAt" where "assetId" = new."id";
@@ -1111,7 +1116,7 @@ create trigger "asset_asset_delete_audit_delete" after delete on "asset" for eac
   insert into asset_audit ("assetId", "ownerId") values (old."id", old."ownerId");
 end;
 create trigger "asset_updated_at_update" after update on "asset" for each row when new."updatedAt" is old."updatedAt" begin
-  update "asset" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "asset"."id" = new."id";
+  update "asset" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "asset"."id" = new."id";
 end;
 create trigger "asset_edit_asset_edit_audit_delete" after delete on "asset_edit" for each row when audit_hop('asset_edit') = 0 begin
   insert into asset_edit_audit ("editId", "assetId") values (old."id", old."assetId");
@@ -1123,10 +1128,10 @@ create trigger "asset_edit_asset_edit_insert_insert" after insert on "asset_edit
   update "asset" set "isEdited" = 1 where "id" = new."assetId" and "isEdited" = 0;
 end;
 create trigger "asset_edit_updated_at_update" after update on "asset_edit" for each row when new."updatedAt" is old."updatedAt" begin
-  update "asset_edit" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "asset_edit"."id" = new."id";
+  update "asset_edit" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "asset_edit"."id" = new."id";
 end;
 create trigger "asset_exif_updated_at_update" after update on "asset_exif" for each row when new."updatedAt" is old."updatedAt" begin
-  update "asset_exif" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "asset_exif"."assetId" = new."assetId";
+  update "asset_exif" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "asset_exif"."assetId" = new."assetId";
 end;
 create trigger "asset_face_asset_face_audit_delete" after delete on "asset_face" for each row when audit_hop('asset_face') = 0 begin
   insert into asset_face_audit ("assetFaceId", "assetId") values (old."id", old."assetId");
@@ -1139,52 +1144,52 @@ create trigger "asset_face_asset_face_set_asset_state_insert" after insert on "a
      where "id" = new."id";
 end;
 create trigger "asset_face_updated_at_update" after update on "asset_face" for each row when old."ownerId" is new."ownerId" and old."assetVisibility" is new."assetVisibility" and old."assetDeletedAt" is new."assetDeletedAt" and new."updatedAt" is old."updatedAt" begin
-  update "asset_face" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "asset_face"."id" = new."id";
+  update "asset_face" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "asset_face"."id" = new."id";
 end;
 create trigger "asset_file_updated_at_update" after update on "asset_file" for each row when new."updatedAt" is old."updatedAt" begin
-  update "asset_file" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "asset_file"."id" = new."id";
+  update "asset_file" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "asset_file"."id" = new."id";
 end;
 create trigger "asset_metadata_asset_metadata_audit_delete" after delete on "asset_metadata" for each row when audit_hop('asset_metadata') = 0 begin
   insert into asset_metadata_audit ("assetId", "key") values (old."assetId", old."key");
 end;
 create trigger "asset_metadata_updated_at_update" after update on "asset_metadata" for each row when new."updatedAt" is old."updatedAt" begin
-  update "asset_metadata" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "asset_metadata"."assetId" = new."assetId" and "asset_metadata"."key" = new."key";
+  update "asset_metadata" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "asset_metadata"."assetId" = new."assetId" and "asset_metadata"."key" = new."key";
 end;
 create trigger "asset_ocr_asset_ocr_delete_audit_delete" after delete on "asset_ocr" for each row when audit_hop('asset_ocr') = 0 begin
   insert into asset_ocr_audit ("assetId") values (old."assetId");
 end;
 create trigger "asset_ocr_updated_at_update" after update on "asset_ocr" for each row when new."updatedAt" is old."updatedAt" begin
-  update "asset_ocr" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "asset_ocr"."id" = new."id";
+  update "asset_ocr" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "asset_ocr"."id" = new."id";
 end;
 create trigger "cluster_group_updated_at_update" after update on "cluster_group" for each row when new."updatedAt" is old."updatedAt" begin
-  update "cluster_group" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "cluster_group"."id" = new."id";
+  update "cluster_group" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "cluster_group"."id" = new."id";
 end;
 create trigger "library_updated_at_update" after update on "library" for each row when new."updatedAt" is old."updatedAt" begin
-  update "library" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "library"."id" = new."id";
+  update "library" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "library"."id" = new."id";
 end;
 create trigger "memory_memory_delete_audit_delete" after delete on "memory" for each row when audit_hop('memory') = 0 begin
   insert into memory_audit ("memoryId", "userId") values (old."id", old."ownerId");
 end;
 create trigger "memory_updated_at_update" after update on "memory" for each row when new."updatedAt" is old."updatedAt" begin
-  update "memory" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "memory"."id" = new."id";
+  update "memory" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "memory"."id" = new."id";
 end;
 create trigger "memory_asset_memory_asset_delete_audit_delete" after delete on "memory_asset" for each row when audit_hop('memory_asset') <= 1 begin
   insert into memory_asset_audit ("memoryId", "assetId") values (old."memoriesId", old."assetId");
 end;
 create trigger "memory_asset_updated_at_update" after update on "memory_asset" for each row when new."updatedAt" is old."updatedAt" begin
-  update "memory_asset" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "memory_asset"."memoriesId" = new."memoriesId" and "memory_asset"."assetId" = new."assetId";
+  update "memory_asset" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "memory_asset"."memoriesId" = new."memoriesId" and "memory_asset"."assetId" = new."assetId";
 end;
 create trigger "notification_updated_at_update" after update on "notification" for each row when new."updatedAt" is old."updatedAt" begin
-  update "notification" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "notification"."id" = new."id";
+  update "notification" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "notification"."id" = new."id";
 end;
 create trigger "partner_partner_delete_audit_delete" after delete on "partner" for each row when audit_hop('partner') = 0 begin
   insert into partner_audit ("sharedById", "sharedWithId") values (old."sharedById", old."sharedWithId");
 end;
 create trigger "partner_updated_at_update" after update on "partner" for each row when new."updatedAt" is old."updatedAt" begin
-  update "partner" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "partner"."sharedById" = new."sharedById" and "partner"."sharedWithId" = new."sharedWithId";
+  update "partner" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "partner"."sharedById" = new."sharedById" and "partner"."sharedWithId" = new."sharedWithId";
 end;
 create trigger "passkey_updated_at_update" after update on "passkey" for each row when new."updatedAt" is old."updatedAt" begin
-  update "passkey" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "passkey"."id" = new."id";
+  update "passkey" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "passkey"."id" = new."id";
 end;
 create trigger "person_person_delete_shares_delete" after delete on "person" for each row begin
   delete from "person_user" where "person_user"."personGroupId" = old."personGroupId" and "person_user"."sharedWithId" = old."ownerId";
@@ -1193,13 +1198,13 @@ create trigger "person_person_delete_audit_delete" after delete on "person" for 
   insert into person_audit ("personGroupId", "ownerId") values (old."personGroupId", old."ownerId");
 end;
 create trigger "person_updated_at_update" after update on "person" for each row when new."updatedAt" is old."updatedAt" begin
-  update "person" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "person"."ownerId" = new."ownerId" and "person"."personGroupId" = new."personGroupId";
+  update "person" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "person"."ownerId" = new."ownerId" and "person"."personGroupId" = new."personGroupId";
 end;
 create trigger "person_group_person_group_delete_audit_delete" after delete on "person_group" for each row when audit_hop('person_group') = 0 begin
   insert into person_group_audit ("personGroupId", "clusterGroupId") values (old."id", old."clusterGroupId");
 end;
 create trigger "person_group_updated_at_update" after update on "person_group" for each row when new."updatedAt" is old."updatedAt" begin
-  update "person_group" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "person_group"."id" = new."id";
+  update "person_group" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "person_group"."id" = new."id";
 end;
 create trigger "person_user_person_user_after_insert_insert" after insert on "person_user" for each row begin
   insert into "person" ("ownerId", "personGroupId", "name", "birthDate")
@@ -1212,37 +1217,37 @@ create trigger "person_user_person_user_after_insert_insert" after insert on "pe
      where ("person"."name" = '' and excluded."name" <> '') or ("person"."birthDate" is null and excluded."birthDate" is not null);
 end;
 create trigger "person_user_updated_at_update" after update on "person_user" for each row when new."updatedAt" is old."updatedAt" begin
-  update "person_user" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "person_user"."personGroupId" = new."personGroupId" and "person_user"."sharedById" = new."sharedById" and "person_user"."sharedWithId" = new."sharedWithId";
+  update "person_user" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "person_user"."personGroupId" = new."personGroupId" and "person_user"."sharedById" = new."sharedById" and "person_user"."sharedWithId" = new."sharedWithId";
 end;
 create trigger "session_updated_at_update" after update on "session" for each row when new."updatedAt" is old."updatedAt" begin
-  update "session" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "session"."id" = new."id";
+  update "session" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "session"."id" = new."id";
 end;
 create trigger "session_sync_checkpoint_updated_at_update" after update on "session_sync_checkpoint" for each row when new."updatedAt" is old."updatedAt" begin
-  update "session_sync_checkpoint" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "session_sync_checkpoint"."sessionId" = new."sessionId" and "session_sync_checkpoint"."type" = new."type";
+  update "session_sync_checkpoint" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "session_sync_checkpoint"."sessionId" = new."sessionId" and "session_sync_checkpoint"."type" = new."type";
 end;
 create trigger "stack_stack_delete_audit_delete" after delete on "stack" for each row when audit_hop('stack') = 0 begin
   insert into stack_audit ("stackId", "userId") values (old."id", old."ownerId");
 end;
 create trigger "stack_updated_at_update" after update on "stack" for each row when new."updatedAt" is old."updatedAt" begin
-  update "stack" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "stack"."id" = new."id";
+  update "stack" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "stack"."id" = new."id";
 end;
 create trigger "tag_updated_at_update" after update on "tag" for each row when new."updatedAt" is old."updatedAt" begin
-  update "tag" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "tag"."id" = new."id";
+  update "tag" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "tag"."id" = new."id";
 end;
 create trigger "user_user_delete_audit_delete" after delete on "user" for each row when audit_hop('user') = 0 begin
   insert into user_audit ("userId") values (old."id");
 end;
 create trigger "user_updated_at_update" after update on "user" for each row when new."updatedAt" is old."updatedAt" begin
-  update "user" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "user"."id" = new."id";
+  update "user" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "user"."id" = new."id";
 end;
 create trigger "user_metadata_user_metadata_audit_delete" after delete on "user_metadata" for each row when audit_hop('user_metadata') = 0 begin
   insert into user_metadata_audit ("userId", "key") values (old."userId", old."key");
 end;
 create trigger "user_metadata_updated_at_update" after update on "user_metadata" for each row when new."updatedAt" is old."updatedAt" begin
-  update "user_metadata" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "user_metadata"."userId" = new."userId" and "user_metadata"."key" = new."key";
+  update "user_metadata" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "user_metadata"."userId" = new."userId" and "user_metadata"."key" = new."key";
 end;
 create trigger "workflow_updated_at_update" after update on "workflow" for each row when new."updatedAt" is old."updatedAt" begin
-  update "workflow" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "workflow"."id" = new."id";
+  update "workflow" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where "workflow"."id" = new."id";
 end;
 
 create virtual table if not exists "geodata_places_trgm" using fts5(txt, tokenize='trigram');

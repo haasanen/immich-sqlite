@@ -1,11 +1,9 @@
 <script lang="ts">
-  import { BROWSE_ONLY } from '#lib/fork.ts';
-  import { shortcut } from '#lib/actions/shortcut.ts';
   import AlbumMap from '#lib/components/album-page/AlbumMap.svelte';
   import AssetSelectControlBar from '#lib/components/timeline/AssetSelectControlBar.svelte';
   import Timeline from '#lib/components/timeline/Timeline.svelte';
   import DownloadAction from '#lib/components/timeline/actions/DownloadAction.svelte';
-  import SelectAllAssets from '#lib/components/timeline/actions/SelectAllAction.svelte';
+  import SelectAllAction from '#lib/components/timeline/actions/SelectAllAction.svelte';
   import { assetMultiSelectManager } from '#lib/managers/asset-multi-select-manager.svelte.ts';
   import { assetViewerManager } from '#lib/managers/asset-viewer-manager.svelte.ts';
   import { TimelineManager } from '#lib/managers/timeline-manager/timeline-manager.svelte.ts';
@@ -47,9 +45,7 @@
       return;
     }
 
-    if (!BROWSE_ONLY) {
-      handlePromiseError(fileUploadHandler({ files: value.files, albumId: album.id }));
-    }
+    handlePromiseError(fileUploadHandler({ files: value.files, albumId: album.id }));
     dragAndDropFilesStore.set({ isDragging: false, files: [] });
   });
 
@@ -67,17 +63,6 @@
 
   const { Cast } = $derived(getGlobalActions($t));
 </script>
-
-<svelte:document
-  use:shortcut={{
-    shortcut: { key: 'Escape' },
-    onShortcut: () => {
-      if (!assetViewerManager.isViewing && assetMultiSelectManager.selectionActive) {
-        assetMultiSelectManager.clear();
-      }
-    },
-  }}
-/>
 
 <main class="relative h-dvh overflow-hidden px-2 pt-(--navbar-height) max-md:pt-(--navbar-height-md) md:px-6">
   <Timeline enableRouting={true} {album} bind:timelineManager {options} assetInteraction={assetMultiSelectManager}>
@@ -106,7 +91,7 @@
 <header>
   {#if assetMultiSelectManager.selectionActive}
     <AssetSelectControlBar>
-      <SelectAllAssets {timelineManager} assetInteraction={assetMultiSelectManager} />
+      <SelectAllAction {timelineManager} assetInteraction={assetMultiSelectManager} />
       {#if sharedLink.allowDownload}
         <DownloadAction filename={album.albumName} />
       {/if}
@@ -122,7 +107,7 @@
       {#snippet trailing()}
         <ActionButton action={Cast} />
 
-        {#if !BROWSE_ONLY && sharedLink.allowUpload}
+        {#if sharedLink.allowUpload}
           <IconButton
             shape="round"
             color="secondary"

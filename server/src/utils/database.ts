@@ -222,6 +222,7 @@ export const createSqliteKysely = <DB>(connection: SqliteConnectionParams): Kyse
 const uniqueIds = (ids: string[]) => [...new Set(ids)];
 
 export const ASSET_CHECKSUM_CONSTRAINT = ['ownerId', 'checksum'];
+export const VIDEO_STREAM_SESSION_PK_CONSTRAINT = 'video_stream_session_pkey';
 
 export const asUuid = (id: string | Expression<string>) => sql<string>`${id}`;
 
@@ -313,6 +314,7 @@ export function withVideoStream(eb: ExpressionBuilder<DB, 'asset_exif' | 'asset_
         'asset_video.frameCount',
         'asset_exif.fps as frameRate',
         'asset_video.timeBase',
+        'asset_video.timeBaseNum',
         eb
           .case()
           .when('asset_exif.orientation', '=', sql.lit(ExifOrientation.Rotate90CW.toString()))
@@ -332,14 +334,20 @@ export function withVideoStream(eb: ExpressionBuilder<DB, 'asset_exif' | 'asset_
         'asset_video.dvBlSignalCompatibilityId',
       ])
       .where('asset_video.assetId', 'is not', sql.lit(null)),
-  ).$castTo<(VideoStreamInfo & { timeBase: number }) | null>();
+  ).$castTo<(VideoStreamInfo & { timeBase: number; timeBaseNum: number }) | null>();
 }
 
 export function withVideoFormat(eb: ExpressionBuilder<DB, 'asset' | 'asset_video'>) {
   return jsonObjectFrom(
     eb
       .selectFrom(dummy)
-      .select(['asset_video.formatName', 'asset_video.formatLongName', 'asset.duration', 'asset_video.bitrate'])
+      .select([
+        'asset_video.formatName',
+        'asset_video.formatLongName',
+        'asset.duration',
+        'asset_video.bitrate',
+        'asset_video.isFragmented',
+      ])
       .where('asset_video.assetId', 'is not', sql.lit(null)),
   ).$castTo<VideoFormat | null>();
 }
@@ -559,6 +567,21 @@ const isCJK = (c: number): boolean =>
   (c >= 0x30_40 && c <= 0x30_9f) ||
   (c >= 0x30_a0 && c <= 0x30_ff) ||
   (c >= 0x34_00 && c <= 0x4d_bf);
+
+export function withCoordinatesFilter<O>(qb: SelectQueryBuilder<DB, 'asset', O>, hasCoordinates: boolean) {
+  return qb.where((eb) =>
+    eb.exists(
+      eb
+        .selectFrom('asset_exif')
+        .whereRef('asset_exif.assetId', '=', 'asset.id')
+        .where((eb) =>
+          hasCoordinates
+            ? eb.and([eb('asset_exif.latitude', 'is not', null), eb('asset_exif.longitude', 'is not', null)])
+            : eb.or([eb('asset_exif.latitude', 'is', null), eb('asset_exif.longitude', 'is', null)]),
+        ),
+    ),
+  );
+}
 
 export const tokenizeForSearch = (text: string): string[] => {
   /* eslint-disable unicorn/prefer-code-point */

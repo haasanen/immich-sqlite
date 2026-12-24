@@ -92,6 +92,9 @@ export class JobRepository {
   }
 
   startWorkers() {
+    if (Object.keys(this.workers).length > 0) {
+      return;
+    }
     for (const queueName of Object.values(QueueName)) {
       this.logger.debug(`Starting worker for queue: ${queueName}`);
       this.workers[queueName] = new Worker(

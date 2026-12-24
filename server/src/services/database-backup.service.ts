@@ -18,6 +18,7 @@ import { ProcessRepository } from 'src/repositories/process.repository.js';
 import { StorageRepository } from 'src/repositories/storage.repository.js';
 import { SystemMetadataRepository } from 'src/repositories/system-metadata.repository.js';
 import { UserRepository } from 'src/repositories/user.repository.js';
+import { isBrowseOnly } from 'src/utils/browse-only.js';
 import { getConfig } from 'src/utils/config.js';
 import {
   isFailedDatabaseBackupName,
@@ -140,6 +141,9 @@ export class DatabaseBackupService {
   }
 
   async uploadBackup(file: Express.Multer.File): Promise<void> {
+    if (isBrowseOnly()) {
+      throw new BadRequestException('Uploads are disabled: the server is in browse-only mode');
+    }
     const backupsFolder = StorageCore.getBaseFolder(StorageFolder.Backups);
     const fn = basename(file.originalname);
     if (!isValidDatabaseBackupName(fn)) {

@@ -52,10 +52,12 @@ type Row = {
   failedReason: string | null;
 };
 
-const openDb = (dbPath: string): Database => {
-  const db = new Sqlite(dbPath);
-  db.pragma('journal_mode = WAL');
+const openDb = (dbPath: string, queueName: string): Database => {
+  const db = new Sqlite(dbPath, { timeout: 5000 });
+  // Set the timeout before changing journal mode: API and microservices can
+  // open the same queue database concurrently during bootstrap.
   db.pragma('busy_timeout = 5000');
+  db.pragma('journal_mode = WAL');
   db.exec(`
     CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY,
@@ -77,8 +79,9 @@ const openDb = (dbPath: string): Database => {
     CREATE INDEX IF NOT EXISTS idx_jobs_dedup ON jobs(queue, dedupId, createdAt);
   `);
   // crash recovery: any job left 'active' from a previous process is re-queued.
-  db.prepare('UPDATE jobs SET status = ?, attempts = attempts + 1 WHERE status = ?').run(
+  db.prepare('UPDATE jobs SET status = ?, attempts = attempts + 1 WHERE queue = ? AND status = ?').run(
     LocalJobStatus.Waiting,
+    queueName,
     LocalJobStatus.Active,
   );
   return db;
@@ -94,7 +97,7 @@ export class LocalQueue {
     public readonly name: string,
     private options: LocalQueueOptions,
   ) {
-    this.db = openDb(options.dbPath);
+    this.db = openDb(options.dbPath, this.name);
   }
 
   setWakeup(fn: () => void) {

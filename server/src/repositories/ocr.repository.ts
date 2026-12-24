@@ -1,10 +1,12 @@
 import { Injectable } from '@nestjs/common';
-import { sql, type Insertable, type Kysely } from 'kysely';
+import { type Insertable, type Kysely } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import { DummyValue, GenerateSql } from 'src/decorators.js';
 import { AssetOcrResponseDto } from 'src/dtos/ocr.dto.js';
+import { SyncEntityType } from 'src/enum.js';
 import { DB } from 'src/schema/index.js';
 import { AssetOcrTable } from 'src/schema/tables/asset-ocr.table.js';
+import { withoutAuditForTables } from 'src/utils/sqlite-database.js';
 
 @Injectable()
 export class OcrRepository {
@@ -29,8 +31,17 @@ export class OcrRepository {
 
   deleteAll() {
     return this.db.transaction().execute(async (trx: Kysely<DB>) => {
-      await sql`truncate ${sql.table('asset_ocr')}`.execute(trx);
-      await sql`truncate ${sql.table('ocr_search')}`.execute(trx);
+      // PostgreSQL TRUNCATE does not emit per-row OCR delete audit events.
+      await withoutAuditForTables(['asset_ocr'], async () => {
+        await trx.deleteFrom('asset_ocr').execute();
+      });
+      await trx.deleteFrom('ocr_search').execute();
+      // SQLite has no TRUNCATE trigger; preserve the v4 reset semantics here.
+      await trx
+        .updateTable('session_sync_checkpoint')
+        .set({ isPendingReset: true })
+        .where('type', '=', SyncEntityType.AssetOcrV1)
+        .execute();
     });
   }
 

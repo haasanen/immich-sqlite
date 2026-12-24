@@ -14,6 +14,7 @@
 import { schemaFromCode } from '@immich/sql-tools';
 import BetterSqlite3 from 'better-sqlite3';
 import { Kysely, sql } from 'kysely';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import 'src/schema/index.js';
 import { SCHEMA_SQLITE } from 'src/schema/schema.sqlite.js';
@@ -114,6 +115,13 @@ const buildFkGraphFromDdl = () => {
   fkGraphBuilt = true;
 };
 
+// PostgreSQL TRUNCATE does not fire row DELETE triggers. Keep the suppression
+// in async context so a repository can emulate it without leaking state into
+// unrelated concurrent transactions.
+const auditSuppression = new AsyncLocalStorage<ReadonlySet<string>>();
+export const withoutAuditForTables = <T>(tables: readonly string[], callback: () => Promise<T>): Promise<T> =>
+  auditSuppression.run(new Set(tables), callback);
+
 // PG trigger semantics mapped onto SQLite:
 //   - 0: direct target of the current statement.
 //   - n>0: reached by n FK-cascade hops. PG FK actions never fire row
@@ -123,6 +131,7 @@ const buildFkGraphFromDdl = () => {
 //     delete from album) keeps its original `= 0` guard so cascade passes stay
 //     silent where PG would be silent.
 export const auditHop = (triggerTable: string): number => {
+  if (auditSuppression.getStore()?.has(triggerTable)) return 99;
   if (process.env.LOCK_TRACE) console.error(`AUDITHOP>> t=${triggerTable} targets=${JSON.stringify(currentTargets)}`);
   if (currentTargets.includes(triggerTable)) return 0;
   let frontier = [...currentTargets];
@@ -149,6 +158,9 @@ const serializeParam = (v: unknown): unknown => {
   if (v === undefined) return null;
   if (v instanceof Date) return v.toISOString();
   if (typeof v === 'boolean') return v ? 1 : 0;
+  // better-sqlite3 binds JS numbers as REAL; INTEGER preserves PG's text
+  // coercion for integer values inserted into character-varying columns.
+  if (typeof v === 'number' && Number.isSafeInteger(v)) return BigInt(v);
   if (typeof v === 'bigint') return Number(v);
   if (Buffer.isBuffer(v) || v instanceof Uint8Array) return v;
   if (Array.isArray(v) || (typeof v === 'object' && v !== null)) return JSON.stringify(v);
@@ -190,44 +202,72 @@ const coerceRow = <T>(row: T): T => {
   return out as T;
 };
 
-export const uuidv7At = (msEpoch: unknown): string => {
-  const bytes = new Uint8Array(16);
+// SQLite orders sync checkpoints and audit rows by these UUID strings. A fresh
+// random suffix for every call makes operations within one millisecond arrive
+// in random order, so use a per-millisecond sequence while retaining random
+// suffixes across process restarts.
+const UUID_RANDOM_MAX = (1n << 74n) - 1n;
+const uuidSequences = new Map<number, bigint>();
+
+const randomUuidSuffix = (): bigint => {
+  const bytes = new Uint8Array(6);
   crypto.getRandomValues(bytes);
-  let msNum: number;
-  if (typeof msEpoch === 'number' && Number.isFinite(msEpoch)) msNum = msEpoch;
-  else if (msEpoch instanceof Date) msNum = msEpoch.getTime();
-  else if (typeof msEpoch === 'string') {
+  let random = 0n;
+  for (const byte of bytes) {
+    random = (random << 8n) | BigInt(byte);
+  }
+  // Leave 26 bits for deterministic increments within this millisecond.
+  return random << 26n;
+};
+
+const nextUuidSuffix = (ms: number): bigint => {
+  const previous = uuidSequences.get(ms);
+  const suffix = previous === undefined ? randomUuidSuffix() : (previous + 1n) & UUID_RANDOM_MAX;
+  uuidSequences.set(ms, suffix);
+  return suffix;
+};
+
+const uuidEpochMs = (msEpoch: unknown): number => {
+  if (typeof msEpoch === 'number' && Number.isFinite(msEpoch)) return msEpoch;
+  if (msEpoch instanceof Date) return msEpoch.getTime();
+  if (typeof msEpoch === 'string') {
     const parsed = Date.parse(msEpoch);
-    msNum = Number.isNaN(parsed) ? Date.now() : parsed;
-  } else msNum = Date.now();
-  const ms = BigInt(Math.round(msNum));
+    return Number.isNaN(parsed) ? Date.now() : parsed;
+  }
+  return Date.now();
+};
+
+const formatUuidv7 = (msEpoch: number, suffix: bigint): string => {
+  const bytes = new Uint8Array(16);
+  const ms = BigInt(Math.round(msEpoch));
   bytes[0] = Number((ms >> 40n) & 0xffn);
   bytes[1] = Number((ms >> 32n) & 0xffn);
   bytes[2] = Number((ms >> 24n) & 0xffn);
   bytes[3] = Number((ms >> 16n) & 0xffn);
   bytes[4] = Number((ms >> 8n) & 0xffn);
   bytes[5] = Number(ms & 0xffn);
-  bytes[6] = (bytes[6] & 0x0f) | 0x70;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  bytes[6] = 0x70 | Number((suffix >> 70n) & 0x0fn);
+  bytes[7] = Number((suffix >> 62n) & 0xffn);
+  bytes[8] = 0x80 | Number((suffix >> 56n) & 0x3fn);
+  for (let index = 9; index < 16; index++) {
+    bytes[index] = Number((suffix >> BigInt((15 - index) * 8)) & 0xffn);
+  }
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
 
-export const uuidv7 = (): string => {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  const ms = BigInt(Date.now());
-  bytes[0] = Number((ms >> 40n) & 0xffn);
-  bytes[1] = Number((ms >> 32n) & 0xffn);
-  bytes[2] = Number((ms >> 24n) & 0xffn);
-  bytes[3] = Number((ms >> 16n) & 0xffn);
-  bytes[4] = Number((ms >> 8n) & 0xffn);
-  bytes[5] = Number(ms & 0xffn);
-  bytes[6] = (bytes[6] & 0x0f) | 0x70;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+export const uuidv7At = (msEpoch: unknown): string => {
+  const ms = Math.round(uuidEpochMs(msEpoch));
+  return formatUuidv7(ms, nextUuidSuffix(ms));
 };
+
+export const uuidv7 = (): string => uuidv7At(Date.now());
+
+// A sync stream's nowId is an upper bound, not another event. Give it the
+// largest suffix at its timestamp so every event in that millisecond sorts
+// before the bound, while events in later milliseconds sort after it.
+export const uuidv7CutoffAt = (msEpoch: unknown): string =>
+  formatUuidv7(Math.round(uuidEpochMs(msEpoch)), UUID_RANDOM_MAX);
 
 /** better-sqlite3-compatible handle with Immich value translation. */
 export type ImmichSqliteHandle = {
@@ -267,13 +307,27 @@ export const createSqliteHandle = (filename: string): ImmichSqliteHandle => {
   const raw = new BetterSqlite3(filename);
   sqliteRawHandles.set(filename, raw);
   raw.pragma('journal_mode = WAL');
+  // WAL NORMAL avoids an fsync on every autocommit while still checkpointing
+  // and surviving process crashes; FULL made large fixture/scan batches exceed
+  // the existing test deadlines on this host.
+  raw.pragma('synchronous = NORMAL');
+  // Keep batch inserts out of frequent checkpoint fsyncs while bounding the
+  // WAL to roughly 200 MB before SQLite checkpoints it automatically.
+  raw.pragma('wal_autocheckpoint = 50000');
   raw.pragma('foreign_keys = ON');
   raw.pragma('busy_timeout = 15000');
   raw.function('uuidv7', () => uuidv7());
+  raw.function('sqlite_unhex', (value: unknown) => {
+    if (typeof value !== 'string' || value.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(value)) return null;
+    return Buffer.from(value, 'hex');
+  });
   raw.function('audit_hop', (t: string) => auditHop(t));
-  raw.function('now', () => monotonicIso());
-  raw.function('now_iso', () => monotonicIso());
-  raw.function('clock_timestamp', () => monotonicIso());
+  // Wall-clock functions must not run ahead of the caller's `new Date()`:
+  // library scan cutoffs compare them with createdAt. Update-only triggers use
+  // the monotonic clock below so rapid updates still observe distinct values.
+  raw.function('now', () => new Date().toISOString());
+  raw.function('now_iso', () => new Date().toISOString());
+  raw.function('clock_timestamp', { varargs: true }, (previous?: unknown) => monotonicIso(previous));
   // PG's unaccent() strips diacritical marks. In this codebase every f_unaccent call
   // site wraps BOTH sides of an ILIKE or pg_trgm comparison (audited), and the rewritten
   // `like` is only ASCII-case-insensitive where PG's ILIKE is Unicode-aware — so this
@@ -343,6 +397,10 @@ export const createSqliteHandle = (filename: string): ImmichSqliteHandle => {
   raw.function('regexp_replace', (s: unknown, pattern: unknown, replacement: unknown) =>
     s === null || s === undefined ? null : String(s).replace(new RegExp(String(pattern)), String(replacement)),
   );
+  const jsonFraction = (fraction: string | undefined) => {
+    const trimmed = fraction?.replace(/0+$/, '') ?? '';
+    return trimmed ? `.${trimmed}` : '';
+  };
   raw.function('jval', (v: unknown) => {
     if (Buffer.isBuffer(v)) return v.toString('base64');
     if (v instanceof Date) return v.toISOString();
@@ -351,12 +409,12 @@ export const createSqliteHandle = (filename: string): ImmichSqliteHandle => {
       // mimic PostgreSQL json timestamp serialization (offset form, no zero fraction)
       const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.(\d+))?Z$/.exec(v);
       if (m) {
-        const frac = m[3] && !/^0+$/.test(m[3]) ? `.${m[3]}` : '';
+        const frac = jsonFraction(m[3]);
         return `${m[1]}${frac}+00:00`;
       }
       const naive = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.(\d+))?$/.exec(v);
       if (naive) {
-        const frac = naive[3] && !/^0+$/.test(naive[3]) ? `.${naive[3]}` : '';
+        const frac = jsonFraction(naive[3]);
         return `${naive[1]}${frac}+00:00`;
       }
       const off = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?([+-]\d{2}:?\d{2})$/.exec(v);
@@ -375,9 +433,9 @@ export const createSqliteHandle = (filename: string): ImmichSqliteHandle => {
   raw.function('json_array', { varargs: true }, (...args: unknown[]) => JSON.stringify(args));
   raw.function('word_similarity', (a: unknown, b: unknown) => wordSimilarity(String(a ?? ''), String(b ?? '')));
   raw.function('vec_cosine_distance', (a: unknown, b: unknown) => vecCosineDistance(String(a ?? ''), String(b ?? '')));
-  // immich_uuid_v7(ts): uuidv7 pinned to the given ISO timestamp (checkpoint ordering)
+  // immich_uuid_v7(ts): an upper-bound checkpoint UUID at the given timestamp.
   raw.function('immich_uuid_v7', { varargs: true }, (...args: unknown[]) =>
-    args.length === 0 ? uuidv7() : uuidv7At(new Date(String(args[0])).getTime()),
+    args.length === 0 ? uuidv7() : uuidv7CutoffAt(args[0]),
   );
   // Advisory locks: single-process, single-writer topology -> lock acquisition
   // is trivially immediate and always succeeds; keep SQL surface intact.
@@ -452,14 +510,20 @@ export const createSqliteHandle = (filename: string): ImmichSqliteHandle => {
         all: (...args: unknown[]) => {
           setCurrentTargets(rewritten, raw);
           const a = preparedArgs(args);
-          if (process.env.IMMICH_SQL_TRACE) console.error('ARGS>>', JSON.stringify(a).slice(0, 400));
+          if (process.env.IMMICH_SQL_TRACE)
+            console.error(
+              'ARGS>>',
+              JSON.stringify(a, (_, value) => (typeof value === 'bigint' ? value.toString() : value)).slice(0, 400),
+            );
           try {
             return (stmt.all(...a) as unknown[]).map((r) => coerceRow(r));
           } catch (error) {
             if (process.env.IMMICH_SQL_FAILURE_LOG) {
               fs.appendFileSync(
                 process.env.IMMICH_SQL_FAILURE_LOG,
-                JSON.stringify({ sql: rewritten, args: a, message: (error as Error).message }) + '\n',
+                JSON.stringify({ sql: rewritten, args: a, message: (error as Error).message }, (_, value) =>
+                  typeof value === 'bigint' ? value.toString() : value,
+                ) + '\n',
               );
             }
             if (process.env.IMMICH_SQLITE_DEBUG)
@@ -467,7 +531,7 @@ export const createSqliteHandle = (filename: string): ImmichSqliteHandle => {
                 'EXEC_FAIL>>',
                 rewritten,
                 '>>ARGS>>',
-                JSON.stringify(a).slice(0, 400),
+                JSON.stringify(a, (_, value) => (typeof value === 'bigint' ? value.toString() : value)).slice(0, 400),
                 '<<',
                 (error as Error).message,
               );
@@ -480,7 +544,13 @@ export const createSqliteHandle = (filename: string): ImmichSqliteHandle => {
         },
         run: (...args: unknown[]) => {
           setCurrentTargets(rewritten, raw);
-          return stmt.run(...preparedArgs(args));
+          const a = preparedArgs(args);
+          if (process.env.IMMICH_SQL_TRACE)
+            console.error(
+              'ARGS>>',
+              JSON.stringify(a, (_, value) => (typeof value === 'bigint' ? value.toString() : value)).slice(0, 400),
+            );
+          return stmt.run(...a);
         },
         pluck: (...args: unknown[]) => {
           setCurrentTargets(rewritten, raw);
@@ -504,7 +574,7 @@ export const createSqliteHandle = (filename: string): ImmichSqliteHandle => {
   };
 };
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 // Translate residual Postgres SQL idioms that survive into query text (casts
 // and interval arithmetic in raw sql fragments) into SQLite equivalents.
@@ -815,7 +885,7 @@ const replaceIntervalArithmetic = (text: string): string => {
       if (rm) {
         const after = k + rm[0].length;
         intervalRe.lastIndex = 0;
-        const cast = text.slice(after).match(/^\s*::interval\b/);
+        const cast = /^\s*::interval\b/.exec(text.slice(after));
         if (cast) {
           const left = operandLeft(out, out.length);
           if (left) {
@@ -1173,7 +1243,7 @@ export const rewritePgSql = (sqlText: string): string => {
   // PostgreSQL session/local tuning knobs (vchordrq.probes etc.) have no
   // SQLite analogue; turn the SET into a harmless select keeping arg count.
   if (/^\s*set\s+(local|session)\s/i.test(sqlText)) {
-    const m = sqlText.match(/=\s*(\?|'[^']*'|[\w.]+)\s*$/i);
+    const m = /=\s*(\?|'[^']*'|[\w.]+)\s*$/i.exec(sqlText);
     return m ? `select ${m[1]}` : 'select 1';
   }
   // ::date truncates ISO text to the date part; keep that semantic instead of
@@ -1230,7 +1300,7 @@ export const rewritePgSql = (sqlText: string): string => {
     (m: string, base: string, chain: string) => {
       const parts = chain.match(/->>?\s*'([^']*)'/g) ?? [];
       if (parts.length === 0) return m;
-      const path = '$' + parts.map((p) => '.' + p.match(/'([^']*)'/)?.[1]).join('');
+      const path = '$' + parts.map((p) => '.' + /'([^']*)'/.exec(p)?.[1]).join('');
       return `json_extract(${base}, '${path}')`;
     },
   );
@@ -1269,14 +1339,16 @@ export const rewritePgSql = (sqlText: string): string => {
 // Split the DDL into statements, treating `begin ... end` trigger bodies as
 // a single statement (they contain interior semicolons). Safe because the
 // DDL is machine-generated with predictable formatting.
-export // Postgres microsecond precision: two statements in the same millisecond
+// Postgres microsecond precision: two statements in the same millisecond
 // still get distinct, strictly increasing timestamps (specs assert updatedAt
 // changes). JS Date truncates to ms, so sub-ms bumps are invisible after
 // hydration; force the emitted millisecond itself to be strictly increasing.
 let _lastIsoMs = 0;
-const monotonicIso = () => {
-  const now = Date.now();
-  const ms = now > _lastIsoMs ? now : _lastIsoMs + 1;
+const monotonicIso = (previous?: unknown) => {
+  const previousMs =
+    previous instanceof Date ? previous.getTime() : typeof previous === 'string' ? Date.parse(previous) : NaN;
+  const floor = Number.isFinite(previousMs) ? Math.max(_lastIsoMs, previousMs) : _lastIsoMs;
+  const ms = Math.max(Date.now(), floor + 1);
   _lastIsoMs = ms;
   return new Date(ms).toISOString();
 };
@@ -1308,7 +1380,7 @@ const injectUpdateDate = (sqlText: string): string => {
   }
   return sqlText.replace(
     /^update "([a-z_]+)" set /i,
-    'update "$1" set "updatedAt" = now_iso(), "updateId" = uuidv7(), ',
+    'update "$1" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7(), ',
   );
 };
 
@@ -1349,15 +1421,82 @@ const makeIdempotent = (stmt: string): string => {
   return stmt;
 };
 
-/** Apply the generated fresh-install schema through Kysely (idempotent). */
+type SqliteColumnUpgrade = { table: string; column: string; definition: string };
+
+// Additive v4.0.1 upgrades for databases created by the previous fork. The
+// definitions mirror upstream's migrations; timeBaseNum keeps upstream's
+// backfill default because SQLite cannot drop a column default in place.
+const SQLITE_COLUMN_UPGRADES: SqliteColumnUpgrade[] = [
+  { table: 'album', column: 'isPinned', definition: 'integer not null default 0' },
+  { table: 'asset_video', column: 'isFragmented', definition: 'integer not null default 0' },
+  { table: 'asset_video', column: 'timeBaseNum', definition: 'integer not null default 1' },
+  { table: 'auth_challenge', column: 'codeChallenge', definition: 'text' },
+  { table: 'session_sync_checkpoint', column: 'isPendingReset', definition: 'integer not null default 0' },
+];
+
+const addSqliteColumnIfMissing = async <T>(db: Kysely<T>, upgrade: SqliteColumnUpgrade): Promise<void> => {
+  const { rows } = await sql<{ name: string }>`
+    pragma table_info(${sql.table(upgrade.table)})
+  `.execute(db);
+  // No rows means this is a fresh database and the generated DDL will create
+  // the table with the complete definition.
+  if (rows.length === 0 || rows.some((row) => row.name === upgrade.column)) return;
+  await sql.raw(`alter table "${upgrade.table}" add column "${upgrade.column}" ${upgrade.definition}`).execute(db);
+};
+
+/** Apply the generated fresh-install schema and additive upgrades (idempotent). */
 export const bootstrapSqliteSchema = async <T>(db: Kysely<T>): Promise<boolean> => {
   const { rows } = await sql<{ user_version: number }>`pragma user_version`.execute(db);
-  if (rows[0]?.user_version >= SCHEMA_VERSION) return false;
+  const currentVersion = rows[0]?.user_version ?? 0;
+  if (currentVersion >= SCHEMA_VERSION) return false;
   const statements = splitStatements(SCHEMA_SQLITE);
   await db.transaction().execute(async (trx) => {
+    for (const upgrade of SQLITE_COLUMN_UPGRADES) {
+      await addSqliteColumnIfMissing(trx, upgrade);
+    }
+    // SQLite uses binary text ordering, so only the upstream index rename is
+    // needed for AssetOriginalPathByteOrder.
+    await sql.raw('drop index if exists "asset_originalPath_libraryId_idx"').execute(trx);
     for (const stmt of statements) {
       await sql.raw(makeIdempotent(stmt)).execute(trx);
     }
+
+    // v4 metadata migrations that have a SQLite equivalent. Postgres-only
+    // storage, bigint, vector, and collation changes are already represented
+    // by SQLite's integer/JSON/text storage and need no rewrite.
+    await sql
+      .raw(
+        `update "asset_video" set "isFragmented" = 1 where "formatLongName" = 'QuickTime / MOV' and "frameCount" = 0`,
+      )
+      .execute(trx);
+    await sql
+      .raw(
+        `insert into "system_metadata" ("key", "value")
+       select 'system-config', '{"machineLearning":{"clip":{"modelName":"ViT-B-32__openai"}}}'
+       where exists (select 1 from "user")
+       on conflict ("key") do update set "value" = json_set("system_metadata"."value", '$.machineLearning.clip.modelName', 'ViT-B-32__openai')
+       where json_extract("system_metadata"."value", '$.machineLearning.clip.modelName') is null`,
+      )
+      .execute(trx);
+    await sql
+      .raw(`update "system_metadata" set "value" = json_remove("value", '$.backup.beta') where "key" = 'system-config'`)
+      .execute(trx);
+    await sql
+      .raw(
+        `insert into "system_metadata" ("key", "value")
+       select 'setup', '{"isComplete":true}'
+       where exists (select 1 from "user")
+       on conflict ("key") do nothing`,
+      )
+      .execute(trx);
+    await sql
+      .raw(
+        `update "api_key" set "permissions" = coalesce(
+         (select json_group_array("value") from json_each("api_key"."permissions") where "value" <> 'asset.replace'),
+         '[]'
+       )`,
+      )
+      .execute(trx);
     await sql.raw(`pragma user_version = ${SCHEMA_VERSION}`).execute(trx);
   });
   return true;

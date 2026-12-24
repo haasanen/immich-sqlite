@@ -29,24 +29,6 @@ const resetEnv = () => {
   }
 };
 
-const _sentinelConfig = {
-  sentinels: [
-    {
-      host: 'redis-sentinel-node-0',
-      port: 26_379,
-    },
-    {
-      host: 'redis-sentinel-node-1',
-      port: 26_379,
-    },
-    {
-      host: 'redis-sentinel-node-2',
-      port: 26_379,
-    },
-  ],
-  name: 'redis-sentinel',
-};
-
 describe('getEnv', () => {
   beforeEach(() => {
     resetEnv();
@@ -120,12 +102,6 @@ describe('getEnv', () => {
     });
   });
 
-  describe('redis', () => {
-    it('is disabled in this fork: embedded queue, no redis config', () => {
-      const { redis } = getEnv();
-      expect(redis).toBeNull();
-    });
-  });
   describe('noColor', () => {
     beforeEach(() => {
       delete process.env.NO_COLOR;

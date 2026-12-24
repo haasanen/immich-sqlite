@@ -213,10 +213,12 @@ const TRIGGER_OVERRIDES: Record<string, (tableName: string, action: string) => s
     const pk = pkColsOf(tableName);
     if (!pk.length) return undefined;
     const where = pk.map((c) => `"${tableName}"."${c}" = new."${c}"`).join(' and ');
-    return [`update "${tableName}" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where ${where};`];
+    return [
+      `update "${tableName}" set "updatedAt" = clock_timestamp(old."updatedAt"), "updateId" = uuidv7() where ${where};`,
+    ];
   },
   album_user_after_insert: () => [
-    `update "album" set "updatedAt" = clock_timestamp(), "updateId" = uuidv7() where "id" = new."albumId" and new."role" <> 'owner';`,
+    `update "album" set "updatedAt" = clock_timestamp((select "updatedAt" from "album" where "id" = new."albumId")), "updateId" = uuidv7() where "id" = new."albumId" and new."role" <> 'owner';`,
   ],
   album_user_delete: () => [
     `delete from "album" where "album"."id" = old."albumId" and not exists (select "albumId" from "album_user" where "album_user"."albumId" = "album"."id" and "album_user"."role" = 'owner');`,

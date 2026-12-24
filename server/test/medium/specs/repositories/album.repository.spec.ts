@@ -22,21 +22,25 @@ beforeAll(async () => {
 });
 
 describe(AlbumRepository.name, () => {
-  describe('addAssetIds (Postgres unnest cast shim)', () => {
-    it('links all requested assets through the uuid[] array path', async () => {
+  describe('getUserIds', () => {
+    it('should return the owner and shared users of the album', async () => {
       const { ctx, sut } = setup();
-      const { user } = await ctx.newUser();
-      const { album } = await ctx.newAlbum({ ownerId: user.id });
-      const ids: string[] = [];
-      for (let i = 0; i < 3; i++) {
-        const { asset } = await ctx.newAsset({ ownerId: user.id });
-        ids.push(asset.id);
-      }
+      const { album, owner, sharedWith } = await ctx.newSharedAlbum();
+      await ctx.newSharedAlbum();
 
-      await sut.addAssetIds(album.id, ids);
+      const userIds = await sut.getUserIds(album.id);
 
-      const found = await sut.getAssetIds(album.id, ids);
-      expect(found.size).toBe(3);
+      expect(userIds.toSorted()).toEqual([owner.id, sharedWith.id].toSorted());
+    });
+
+    it('should return no users for a deleted album', async () => {
+      const { ctx, sut } = setup();
+      const { album, owner } = await ctx.newSharedAlbum();
+      await sut.softDeleteAll(owner.id);
+
+      const userIds = await sut.getUserIds(album.id);
+
+      expect(userIds).toEqual([]);
     });
   });
 });

@@ -10,11 +10,19 @@ import {
 } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
-import { Chunked, ChunkedSet, DummyValue, GenerateSql } from 'src/decorators.js';
+import {
+  Chunked,
+  ChunkedArray,
+  ChunkedSet,
+  DATABASE_PARAMETER_CHUNK_SIZE,
+  DummyValue,
+  GenerateSql,
+} from 'src/decorators.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { DB } from 'src/schema/index.js';
 import { TagAssetTable } from 'src/schema/tables/tag-asset.table.js';
 import { TagTable } from 'src/schema/tables/tag.table.js';
+import { anyUuid } from 'src/utils/database.js';
 
 @Injectable()
 export class TagRepository {
@@ -68,6 +76,17 @@ export class TagRepository {
   @GenerateSql({ params: [DummyValue.UUID] })
   getAll(userId: string) {
     return this.db.selectFrom('tag').select(columns.tag).where('userId', '=', userId).orderBy('value').execute();
+  }
+
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  getIdsForAssets(assetIds: string[]) {
+    return this.db
+      .selectFrom('tag_asset')
+      .select('tagId')
+      .select((eb) => eb.fn.agg<string[]>('array_agg', ['assetId']).as('assetIds'))
+      .where('assetId', 'in', assetIds)
+      .groupBy('tagId')
+      .execute();
   }
 
   @GenerateSql({ params: [{ userId: DummyValue.UUID, color: DummyValue.STRING, value: DummyValue.STRING }] })
@@ -184,8 +203,8 @@ export class TagRepository {
     await this.db.deleteFrom('tag_asset').where('tagId', '=', tagId).where('assetId', 'in', assetIds).execute();
   }
 
-  @GenerateSql({ params: [[{ assetId: DummyValue.UUID, tagIds: DummyValue.UUID }]] })
-  @Chunked()
+  @GenerateSql({ params: [[{ assetId: DummyValue.UUID, tagId: DummyValue.UUID }]] })
+  @ChunkedArray({ chunkSize: DATABASE_PARAMETER_CHUNK_SIZE / 2 })
   upsertAssetIds(items: Insertable<TagAssetTable>[]) {
     if (items.length === 0) {
       return Promise.resolve([]);
@@ -195,6 +214,20 @@ export class TagRepository {
       .insertInto('tag_asset')
       .values(items)
       .onConflict((oc) => oc.doNothing())
+      .returningAll()
+      .execute();
+  }
+
+  @GenerateSql({ params: [[DummyValue.UUID], [DummyValue.UUID]] })
+  deleteAssetIds(tagIds: string[], assetIds: string[]) {
+    if (tagIds.length === 0 || assetIds.length === 0) {
+      return Promise.resolve([]);
+    }
+
+    return this.db
+      .deleteFrom('tag_asset')
+      .where('tagId', '=', anyUuid(tagIds))
+      .where('assetId', '=', anyUuid(assetIds))
       .returningAll()
       .execute();
   }
@@ -239,42 +272,21 @@ export class TagRepository {
   }
 
   insertTagWithClosures(insertTag: (db: QueryCreator<DB>) => InsertQueryBuilder<DB, 'tag', Selectable<TagTable>>) {
-    return (async () => {
-      const created = await insertTag(this.db as never).executeTakeFirstOrThrow();
-      await this.db
+    // SQLite cannot use data-modifying CTEs. Keep the insert and its closure
+    // rows atomic, using the same statements as the upstream CTE.
+    return this.db.transaction().execute(async (trx) => {
+      const created = await insertTag(trx as never).executeTakeFirstOrThrow();
+      await trx
         .insertInto('tag_closure')
         .values({ id_ancestor: created.id, id_descendant: created.id })
         .onConflict((oc) => oc.doNothing())
         .execute();
       if (created.parentId) {
         await sql`insert or ignore into "tag_closure" ("id_ancestor", "id_descendant") select "id_ancestor", ${created.id} from "tag_closure" where "id_descendant" = ${created.parentId}`.execute(
-          this.db as never,
+          trx as never,
         );
       }
       return created;
-    })();
-
-    return this.db
-      .with('created_tag', insertTag)
-      .with('created_tag_closures', (db) =>
-        db
-          .insertInto('tag_closure')
-          .columns(['id_ancestor', 'id_descendant'])
-          .expression((eb) =>
-            eb
-              .selectFrom('created_tag')
-              .select(['created_tag.id as id_ancestor', 'created_tag.id as id_descendant'])
-              .unionAll(
-                eb
-                  .selectFrom('created_tag')
-                  .innerJoin('tag_closure', 'tag_closure.id_descendant', 'created_tag.parentId')
-                  .select(['tag_closure.id_ancestor', 'created_tag.id as id_descendant']),
-              ),
-          )
-          .onConflict((oc) => oc.doNothing()),
-      )
-      .selectFrom('created_tag')
-      .selectAll()
-      .executeTakeFirstOrThrow();
+    });
   }
 }

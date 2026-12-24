@@ -39,7 +39,7 @@ import {
   inSharedAlbum,
   removeUndefinedKeys,
   truncatedDate,
-  unnest,
+  withCoordinatesFilter,
   withDefaultVisibility,
   withEdits,
   withExif,
@@ -94,6 +94,7 @@ interface AssetBuilderOptions {
   assetType?: AssetType;
   visibility?: AssetVisibility;
   withCoordinates?: boolean;
+  hasCoordinates?: boolean;
   bbox?: BoundingBox;
 }
 
@@ -151,8 +152,8 @@ const distinctLocked = <T extends LockableProperty[] | null>(_eb: ExpressionBuil
               union all select 1 from json_each(${columns}) limit 1)
         then null else (select json_group_array(value) from (
           select value, min(case when src = 0 then key else key + 100000 end) as pos
-          from (select 0 as src, key, value from json_each("asset_exif"."lockedProperties")
-                union all select 1 as src, key, value from json_each(${columns}))
+          from (select 1 as src, key, value from json_each("asset_exif"."lockedProperties")
+                union all select 0 as src, key, value from json_each(${columns}))
           group by value order by pos)) end)`;
 
 const getBoundingCircle = (bbox: BoundingBox) => {
@@ -193,6 +194,7 @@ const withBoundingBox = <T>(qb: SelectQueryBuilder<DB, 'asset' | 'asset_exif', T
   );
 };
 
+export type LibraryScanAsset = Awaited<ReturnType<AssetRepository['getLibraryScanPage']>>[number];
 const AGG_BASE_COLS = [
   'duration',
   'id',
@@ -276,6 +278,7 @@ export class AssetRepository {
               bitrate: ref('excluded.bitrate'),
               frameCount: ref('excluded.frameCount'),
               timeBase: ref('excluded.timeBase'),
+              timeBaseNum: ref('excluded.timeBaseNum'),
               index: ref('excluded.index'),
               profile: ref('excluded.profile'),
               level: ref('excluded.level'),
@@ -289,6 +292,7 @@ export class AssetRepository {
               formatName: ref('excluded.formatName'),
               formatLongName: ref('excluded.formatLongName'),
               pixelFormat: ref('excluded.pixelFormat'),
+              isFragmented: ref('excluded.isFragmented'),
             })),
           )
           .execute();
@@ -523,17 +527,54 @@ export class AssetRepository {
   // chunkSize re-derived for SQLite: this driver stack caps a statement at
   // 32,766 total bind variables (measured via `where a in (?,...)` prepare;
   // Postgres' 65,535 protocol cap — upstream's rationale for 4000 here — does
-  // not apply). This insert carries 12 columns/row, so upstream's 4000-row
-  // chunk = 48,000 params and died on a full 10k scan chunk (owner log
-  // 2026-12-16 21:52 UTC). floor(32_766 / 12) with the usual rounding-down
-  // margin => 2700 rows = 32,400 params per statement.
-  @ChunkedArray({ chunkSize: 2700 })
+  // not apply). This insert carries 13 columns/row, so upstream's 4000-row
+  // chunk = 52,000 params and died on a full 10k scan chunk (owner log
+  // 2026-12-16 21:52 UTC). floor(32_766 / 13) with the usual rounding-down
+  // margin => 2500 rows = 32,500 params per statement.
+  @ChunkedArray({ chunkSize: 2500 })
   async createAll(assets: Insertable<AssetTable>[]) {
     if (assets.length === 0) {
       return [];
     }
-    const ids = await this.db.insertInto('asset').values(assets).returning('id').execute();
-    return ids.map(({ id }) => id);
+    return this.db.transaction().execute(async (trx) => {
+      const libraryAssets = assets.filter((asset) => asset.libraryId !== null);
+      if (libraryAssets.length > 0) {
+        const incoming = libraryAssets.map((asset) => [
+          asset.ownerId,
+          asset.libraryId,
+          Buffer.from(asset.checksum).toString('hex').toUpperCase(),
+        ]);
+        // SQLite cannot use a data-modifying CTE or Postgres' xmax. Restore
+        // matching offline library rows first, then insert only new assets.
+        // A JSON lookup avoids a deeply nested OR expression on large scans.
+        await trx
+          .updateTable('asset')
+          .set((eb) => ({
+            isOffline: false,
+            deletedAt: eb.case().when('status', '=', sql.lit(AssetStatus.Trashed)).then(eb.ref('deletedAt')).end(),
+          }))
+          .where(
+            sql<SqlBool>`asset."id" in (
+              select a."id"
+              from json_each(${JSON.stringify(incoming)}) as incoming
+              cross join asset as a
+              where a."ownerId" = json_extract(incoming.value, '$[0]')
+                and a."libraryId" = json_extract(incoming.value, '$[1]')
+                and a."checksum" = sqlite_unhex(json_extract(incoming.value, '$[2]'))
+            )`,
+          )
+          .where('isOffline', '=', true)
+          .where('status', '!=', AssetStatus.Deleted)
+          .execute();
+      }
+      const inserted = await trx
+        .insertInto('asset')
+        .values(assets)
+        .onConflict((oc) => oc.doNothing())
+        .returning('id')
+        .execute();
+      return inserted.map(({ id }) => id);
+    });
   }
 
   @GenerateSql({ params: [DummyValue.UUID, { year: 2000, day: 1, month: 1 }] })
@@ -884,7 +925,8 @@ export class AssetRepository {
           .$if(options.isDuplicate !== undefined, (qb) =>
             qb.where('asset.duplicateId', options.isDuplicate ? 'is not' : 'is', null),
           )
-          .$if(!!options.tagId, (qb) => withTagId(qb, options.tagId!)),
+          .$if(!!options.tagId, (qb) => withTagId(qb, options.tagId!))
+          .$if(options.hasCoordinates !== undefined, (qb) => withCoordinatesFilter(qb, options.hasCoordinates!)),
       )
       .selectFrom('asset')
       .select(sql<string>`("timeBucket" AT TIME ZONE 'UTC')::date::text`.as('timeBucket'))
@@ -992,6 +1034,7 @@ export class AssetRepository {
             }),
           )
           .$if(options.isFavorite !== undefined, (qb) => qb.where('asset.isFavorite', '=', options.isFavorite!))
+          .$if(options.hasCoordinates !== undefined, (qb) => withCoordinatesFilter(qb, options.hasCoordinates!))
           .$if(!!options.withStacked, (qb) =>
             qb
               .where((eb) =>
@@ -1172,83 +1215,53 @@ export class AssetRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID, () => true] })
-  detectOfflineExternalAssets(libraryId: string, isInLibrary: (originalPath: string) => boolean): Promise<number> {
-    // read and write on one connection, so concurrent library scans can't deadlock on the pool.
-    // SQLite has no server-side cursors (upstream's DECLARE/FETCH is Postgres-only), so the
-    // same streaming semantics are achieved with keyset pagination on the primary key: bounded
-    // memory, stable total order, and rows updated in this pass are never revisited.
-    return this.db.transaction().execute(async (trx) => {
-      const deletedAt = new Date();
-      let count = 0;
-      let lastId = '';
+  @GenerateSql({ params: [DummyValue.UUID, DummyValue.STRING] })
+  getLibraryScanPage(libraryId: string, after: string) {
+    return this.db
+      .selectFrom('asset')
+      .select(['id', 'originalPath', 'isOffline', 'status', 'fileModifiedAt'])
+      .where('libraryId', '=', libraryId)
+      .where('isExternal', '=', true)
+      .where('originalPath', '>', after)
+      .orderBy('originalPath')
+      .limit(JOBS_LIBRARY_PAGINATION_SIZE)
+      .execute();
+  }
 
-      for (;;) {
-        const rows = await trx
-          .selectFrom('asset')
-          .select(['asset.id', 'asset.originalPath'])
-          .where('asset.libraryId', '=', asUuid(libraryId))
-          .where('asset.isOffline', '=', false)
-          .where('asset.isExternal', '=', true)
-          .where('asset.id', '>', asUuid(lastId))
-          .orderBy('asset.id', 'asc')
-          .limit(JOBS_LIBRARY_PAGINATION_SIZE)
-          .execute();
-
-        if (rows.length === 0) {
-          break;
-        }
-        lastId = rows.at(-1)!.id;
-
-        const ids = rows.filter(({ originalPath }) => !isInLibrary(originalPath)).map(({ id }) => id);
-        if (ids.length === 0) {
-          continue;
-        }
-
-        // a concurrent check of the same library may have offlined these rows before this pass
-        const { numUpdatedRows } = await trx
-          .updateTable('asset')
-          .set({ isOffline: true, deletedAt })
-          .where('id', '=', anyUuid(ids))
-          .where('isOffline', '=', false)
-          .executeTakeFirst();
-        count += Number(numUpdatedRows);
+  async *streamLibraryScan(libraryId: string) {
+    let after = '';
+    while (true) {
+      const page = await this.getLibraryScanPage(libraryId, after);
+      const last = page.at(-1);
+      if (!last) {
+        return;
       }
 
-      return count;
-    });
+      yield page;
+      after = last.originalPath;
+    }
   }
 
-  @GenerateSql({ params: [DummyValue.UUID, [DummyValue.STRING]] })
-  async filterNewExternalAssetPaths(libraryId: string, paths: string[]): Promise<string[]> {
-    const result = await this.db
-      .selectFrom(unnest(paths).as('path'))
-      .select('path')
-      .where((eb) =>
-        eb.not(
-          eb.exists(
-            this.db
-              .selectFrom('asset')
-              .select('originalPath')
-              .whereRef('asset.originalPath', '=', eb.ref('path'))
-              .where('libraryId', '=', asUuid(libraryId))
-              .where('isExternal', '=', true),
-          ),
-        ),
-      )
+  @GenerateSql({ params: [[DummyValue.UUID], DummyValue.DATE] })
+  setOffline(ids: string[], createdBefore: Date): Promise<unknown> {
+    return this.db
+      .updateTable('asset')
+      .set((eb) => ({ isOffline: true, deletedAt: eb.fn.coalesce('deletedAt', eb.val(createdBefore)) }))
+      .where('id', '=', anyUuid(ids))
+      .where('createdAt', '<', createdBefore)
       .execute();
-
-    return result.map((row) => row.path as string);
   }
 
-  async getLibraryAssetCount(libraryId: string): Promise<number> {
-    const { count } = await this.db
-      .selectFrom('asset')
-      .select((eb) => eb.fn.countAll<number>().as('count'))
-      .where('libraryId', '=', asUuid(libraryId))
-      .executeTakeFirstOrThrow();
-
-    return count;
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  setOnline(ids: string[]): Promise<unknown> {
+    return this.db
+      .updateTable('asset')
+      .set((eb) => ({
+        isOffline: false,
+        deletedAt: eb.case().when('status', '=', sql.lit(AssetStatus.Trashed)).then(eb.ref('deletedAt')).end(),
+      }))
+      .where('id', '=', anyUuid(ids))
+      .execute();
   }
 
   private buildGetForOriginal(ids: string[], isEdited: boolean) {

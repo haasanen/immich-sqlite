@@ -16,6 +16,7 @@ import { StorageRepository } from 'src/repositories/storage.repository.js';
 import { AssetMediaService } from 'src/services/asset-media.service.js';
 import type { ImmichFile, UploadFile, UploadFiles } from 'src/types.js';
 import { asUploadRequest, mapToUploadFile } from 'src/utils/asset.util.js';
+import { isBrowseOnly } from 'src/utils/browse-only.js';
 
 export function getFile(files: UploadFiles, property: 'assetData' | 'sidecarData') {
   const file = files[property]?.[0];
@@ -69,6 +70,10 @@ export class FileUploadInterceptor implements NestInterceptor {
   }
 
   async intercept(context: ExecutionContext, next: CallHandler<any>): Promise<Observable<any>> {
+    // Reject every multipart surface before Multer writes a file.
+    if (isBrowseOnly()) {
+      throw new BadRequestException('Uploads are disabled: the server is in browse-only mode');
+    }
     const context_ = context.switchToHttp();
     const route = this.reflect.get<string>(PATH_METADATA, context.getClass());
 
@@ -130,7 +135,11 @@ export class FileUploadInterceptor implements NestInterceptor {
           return callback(error);
         }
         if (size === 0) {
-          return callback(new BadRequestException('File is empty'));
+          void this.storageRepository
+            .unlink(path)
+            .catch((error) => this.logger.warn(`Unable to remove empty upload ${path}: ${error}`))
+            .finally(() => callback(new BadRequestException('File is empty')));
+          return;
         }
         callback(null, {
           path,

@@ -3,13 +3,13 @@ import { Request, Response } from 'express';
 import { HelmetOptions } from 'helmet';
 import { CLS_ID, ClsModuleOptions } from 'nestjs-cls';
 import { OpenTelemetryModuleOptions } from 'nestjs-otel/lib/interfaces/index.js';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { IWorker, citiesFile } from 'src/constants.js';
+import { CONFIG_ENV_PREFIX, CONFIG_FILE_ENV, DEPRECATED_CONFIG_VARIABLES, IWorker, citiesFile } from 'src/constants.js';
 import { Telemetry } from 'src/decorators.js';
 import { EnvSchema } from 'src/dtos/env.dto.js';
 import { ImmichEnvironment, ImmichHeader, ImmichTelemetry, ImmichWorker, LogFormat, LogLevel } from 'src/enum.js';
-import { setDifference } from 'src/utils/set.js';
+import { applyCspHashes } from 'src/utils/helmet.js';
 import { SqliteConnectionParams } from 'src/utils/sqlite-database.js';
 
 export interface EnvData {
@@ -17,6 +17,8 @@ export interface EnvData {
   port: number;
   environment: ImmichEnvironment;
   configFile?: string;
+  configOverrides: Record<string, string>;
+  deprecatedConfigVariables: { name: string; replacement: string }[];
   logLevel?: LogLevel;
   logFormat?: LogFormat;
 
@@ -81,8 +83,6 @@ export interface EnvData {
     corePlugin: string;
   };
 
-  redis: null;
-
   setup: {
     allow: boolean;
   };
@@ -133,23 +133,50 @@ const asSet = <T>(value: string | undefined, defaults: T[]) => {
   return new Set(values.length === 0 ? defaults : (values as T[]));
 };
 
-const resolveHelmetFile = (helmetFile: 'true' | 'false' | string | undefined) => {
-  // default is off
-  if (!helmetFile || helmetFile === 'false') {
+const resolveHelmetFile = (helmetFile: 'true' | 'false' | string | undefined, webRoot: string) => {
+  if (helmetFile === 'false') {
     return;
   }
 
-  helmetFile = helmetFile === 'true' ? join(import.meta.dirname, '..', '..', 'helmet.json') : helmetFile;
+  helmetFile = !helmetFile || helmetFile === 'true' ? join(import.meta.dirname, '..', '..', 'helmet.json') : helmetFile;
 
+  let config: HelmetOptions;
   try {
-    return JSON.parse(readFileSync(helmetFile).toString()) as HelmetOptions;
+    config = JSON.parse(readFileSync(helmetFile).toString()) as HelmetOptions;
   } catch (error) {
     throw new Error(`Failed to read helmet file: ${helmetFile}`, { cause: error });
   }
+
+  const contentSecurityPolicy = config.contentSecurityPolicy;
+  if (!contentSecurityPolicy || typeof contentSecurityPolicy === 'boolean' || !contentSecurityPolicy.directives) {
+    return config;
+  }
+
+  // merge with csp build-time metadata
+  const manifestFile = join(webRoot, '.csp.json');
+
+  if (!existsSync(join(webRoot, 'index.html')) || !existsSync(manifestFile)) {
+    return config;
+  }
+
+  let manifest: Record<string, string[]>;
+  try {
+    manifest = JSON.parse(readFileSync(manifestFile).toString()) as Record<string, string[]>;
+  } catch (error) {
+    throw new Error(`Failed to read CSP manifest: ${manifestFile}`, { cause: error });
+  }
+
+  const directives = applyCspHashes(contentSecurityPolicy.directives, manifest);
+
+  return { ...config, contentSecurityPolicy: { ...contentSecurityPolicy, directives } };
 };
 
 const getEnv = (): EnvData => {
-  const parseResult = EnvSchema.safeParse(process.env);
+  const { configOverrides, deprecatedConfigVariables } = getConfigOverrides();
+  const parseResult = EnvSchema.safeParse({
+    ...process.env,
+    IMMICH_CONFIG_LOGGING_LEVEL: configOverrides.IMMICH_CONFIG_LOGGING_LEVEL,
+  });
   if (!parseResult.success) {
     const messages = ['Invalid environment variables: '];
     for (const issue of parseResult.error.issues) {
@@ -162,7 +189,7 @@ const getEnv = (): EnvData => {
 
   const includedWorkers = asSet(dto.IMMICH_WORKERS_INCLUDE, [ImmichWorker.Api, ImmichWorker.Microservices]);
   const excludedWorkers = asSet(dto.IMMICH_WORKERS_EXCLUDE, []);
-  const workers = [...setDifference(includedWorkers, excludedWorkers)];
+  const workers = [...includedWorkers.difference(excludedWorkers)];
   for (const worker of workers) {
     if (!WORKER_TYPES.has(worker)) {
       throw new Error(`Invalid worker(s) found: ${workers.join(',')}`);
@@ -183,19 +210,18 @@ const getEnv = (): EnvData => {
       : asSet<ImmichTelemetry>(dto.IMMICH_TELEMETRY_INCLUDE, []);
 
   const excludedTelemetries = asSet<ImmichTelemetry>(dto.IMMICH_TELEMETRY_EXCLUDE, []);
-  const telemetries = setDifference(includedTelemetries, excludedTelemetries);
+  const telemetries = includedTelemetries.difference(excludedTelemetries);
   for (const telemetry of telemetries) {
     if (!TELEMETRY_TYPES.has(telemetry)) {
       throw new Error(`Invalid telemetry found: ${telemetry}`);
     }
   }
 
-  // This fork is SQLite-only: there is no engine selection in the product,
-  // and no Postgres code paths or harness remain.
+  // SQLite is the only database engine in this fork. Keep the database on the
+  // persistent media/data volume so a zero-configuration deployment survives
+  // container replacement.
   const databaseConnection: SqliteConnectionParams = {
     connectionType: 'sqlite',
-    // fork default: live on the /data volume so the whole product state
-    // (library DB included) survives container recreation with zero config
     filename: dto.DB_LOCATION ?? join(dto.IMMICH_MEDIA_LOCATION ?? '/data', 'immich.db'),
   };
 
@@ -204,7 +230,9 @@ const getEnv = (): EnvData => {
     port: dto.IMMICH_PORT || 2283,
     environment,
     configFile: dto.IMMICH_CONFIG_FILE,
-    logLevel: dto.IMMICH_LOG_LEVEL,
+    configOverrides,
+    deprecatedConfigVariables,
+    logLevel: dto.IMMICH_CONFIG_LOGGING_LEVEL,
     logFormat: dto.IMMICH_LOG_FORMAT || LogFormat.Console,
 
     buildMetadata: {
@@ -243,7 +271,7 @@ const getEnv = (): EnvData => {
     },
 
     helmet: {
-      config: resolveHelmetFile(dto.IMMICH_HELMET_FILE),
+      config: resolveHelmetFile(dto.IMMICH_HELMET_FILE, folders.web),
     },
 
     licensePublicKey: isProd ? productionKeys : stagingKeys,
@@ -261,9 +289,6 @@ const getEnv = (): EnvData => {
         hostMetrics: telemetries.has(ImmichTelemetry.Host),
       },
     },
-
-    // Fork target: no Redis anywhere (embedded queue; socket.io in-memory adapter).
-    redis: null,
 
     resourcePaths: {
       lockFile: join(buildFolder, 'build-lock.json'),
@@ -308,6 +333,29 @@ const getEnv = (): EnvData => {
 
     noColor: !!dto.NO_COLOR,
   };
+};
+
+const getConfigOverrides = () => {
+  const configOverrides: Record<string, string> = {};
+  const deprecatedConfigVariables = Object.entries(DEPRECATED_CONFIG_VARIABLES)
+    .filter(([name]) => process.env[name])
+    .map(([name, replacement]) => ({ name, replacement }));
+
+  for (const { name, replacement } of deprecatedConfigVariables) {
+    configOverrides[replacement] = process.env[name]!;
+  }
+
+  if (process.env.IMMICH_LOG_LEVEL) {
+    configOverrides.IMMICH_CONFIG_LOGGING_ENABLED = 'true';
+  }
+
+  for (const [name, value] of Object.entries(process.env)) {
+    if (name.startsWith(CONFIG_ENV_PREFIX) && name !== CONFIG_FILE_ENV && value) {
+      configOverrides[name] = value;
+    }
+  }
+
+  return { configOverrides, deprecatedConfigVariables };
 };
 
 let cached: EnvData | undefined;

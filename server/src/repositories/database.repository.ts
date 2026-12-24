@@ -1,8 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import AsyncLock from 'async-lock';
-import { Kysely, sql } from 'kysely';
+import { IsolationLevel, Kysely, sql } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import z from 'zod';
+import { TransactionHandle } from 'src/database.js';
 import { GenerateSql } from 'src/decorators.js';
 import { DatabaseExtension, DatabaseLock, VectorIndex } from 'src/enum.js';
 import { ConfigRepository } from 'src/repositories/config.repository.js';
@@ -111,7 +112,7 @@ export class DatabaseRepository {
   }
 
   async deleteAllSearchEmbeddings(): Promise<void> {
-    await sql`truncate ${sql.table('smart_search')}`.execute(this.db);
+    await this.db.deleteFrom('smart_search').execute();
   }
 
   private targetProbeCount(lists: number) {
@@ -216,5 +217,11 @@ export class DatabaseRepository {
 
   async wait(lock: DatabaseLock): Promise<void> {
     await this.asyncLock.acquire(DatabaseLock[lock], () => {});
+  }
+
+  async transaction(_isolationLevel: IsolationLevel) {
+    // SQLite transactions are serialized by the SQLite Kysely adapter. The
+    // upstream isolation-level argument is accepted for call-site parity.
+    return new TransactionHandle(await this.db.startTransaction().execute());
   }
 }

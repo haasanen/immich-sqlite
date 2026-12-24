@@ -7,6 +7,8 @@ export const envData: EnvData = {
   port: 2283,
   environment: ImmichEnvironment.Production,
   logFormat: LogFormat.Console,
+  configOverrides: {},
+  deprecatedConfigVariables: [],
 
   buildMetadata: {},
   cls: {
@@ -16,7 +18,7 @@ export const envData: EnvData = {
   database: {
     config: {
       connectionType: 'sqlite',
-      filename: 'immich.db',
+      filename: '/tmp/immich-test.db',
     },
     skipMigrations: false,
   },
@@ -43,8 +45,6 @@ export const envData: EnvData = {
       hostMetrics: false,
     },
   },
-
-  redis: null,
 
   resourcePaths: {
     lockFile: 'build-lock.json',
