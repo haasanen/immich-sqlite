@@ -1,30 +1,21 @@
 #
-# WARNING: To install Immich, follow our guide: https://docs.immich.app/install/docker-compose
+# SQLite/browse-only fork. No product environment variables are required.
+# Optional image overrides: IMMICH_VERSION and IMMICH_ML_VERSION.
+# ML and observability are opt-in profiles; the default starts only the server.
 #
-# Make sure to use the docker-compose.yml of the current release:
-#
-# https://github.com/immich-app/immich/releases/latest/download/docker-compose.yml
-#
-# The compose file on main may not be compatible with the latest release.
-
 name: immich-prod
 
 services:
   immich-server:
     container_name: immich_server
-    image: immich-server:latest
+    image: ghcr.io/haasanen/immich-sqlite:${IMMICH_VERSION:-v4.0.1-h3}
     # extends:
     #   file: hwaccel.transcoding.yml
     #   service: cpu # set to one of [nvenc, quicksync, rkmpp, vaapi, vaapi-wsl] for accelerated transcoding
-    build:
-      context: ../
-      dockerfile: server/Dockerfile
     volumes:
-      - ${UPLOAD_LOCATION}/photos:/data
-      - ${UPLOAD_LOCATION}/cache:/cache
-      - /etc/localtime:/etc/localtime:ro
-    env_file:
-      - .env
+      - ./immich:/data
+      - ./cache:/cache
+      - ./pictures:/pictures:ro
     ports:
       - 2283:2283
     restart: always
@@ -33,28 +24,23 @@ services:
 
   immich-machine-learning:
     container_name: immich_machine_learning
-    image: immich-machine-learning:latest
+    profiles: ['ml']
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_ML_VERSION:-v4.0.1}
     # extends:
     #   file: hwaccel.ml.yml
     #   service: cpu # set to one of [armnn, cuda, rocm, openvino, openvino-wsl, rknn] for accelerated inference
-    build:
-      context: ../machine-learning
-      dockerfile: Dockerfile
-      args:
-        - DEVICE=cpu # set to one of [armnn, cuda, rocm, openvino, openvino-wsl, rknn] for accelerated inference
     ports:
       - 3003:3003
     volumes:
       - model-cache:/cache
-    env_file:
-      - .env
     restart: always
     healthcheck:
       disable: false
 
-  # set IMMICH_TELEMETRY_INCLUDE=all in .env to enable metrics
+  # Optional observability profile: docker compose --profile observability up
   immich-prometheus:
     container_name: immich_prometheus
+    profiles: ['observability']
     ports:
       - 9090:9090
     image: prom/prometheus@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
@@ -62,10 +48,10 @@ services:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml
       - prometheus-data:/prometheus
 
-  # first login uses admin/admin
-  # add data source for http://immich-prometheus:9090 to get started
+  # Add data source for http://immich-prometheus:9090 to get started.
   immich-grafana:
     container_name: immich_grafana
+    profiles: ['observability']
     command: ['./run.sh', '-disable-reporting']
     ports:
       - 3000:3000

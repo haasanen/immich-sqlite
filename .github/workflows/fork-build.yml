@@ -34,6 +34,21 @@ jobs:
       - name: Medium tests (SQLite — the only engine; blocking gate)
         run: mise run ci-medium
         working-directory: server
+      - name: Validate zero-environment production compose files
+        run: |
+          set -euo pipefail
+          for file in docker/docker-compose.yml docker/docker-compose.prod.yml docker/docker-compose.rootless.yml; do
+            config=$(env -i PATH="$PATH" HOME="$HOME" docker compose -f "$file" config)
+            if printf '%s' "$config" | grep -E 'env_file:|UPLOAD_LOCATION|DB_DATA_LOCATION|DB_PASSWORD|DB_USERNAME|DB_DATABASE_NAME|ghcr.io/immich-app/immich-server|:latest'; then
+              echo "forbidden production compose setting in $file"
+              exit 1
+            fi
+            case "$config" in
+              *"ghcr.io/${{ github.repository_owner }}/immich-sqlite:"*) ;;
+              *) echo "fork server image missing from $file"; exit 1 ;;
+            esac
+            echo "zero-environment compose config: $file OK"
+          done
   build-push:
     needs: test
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
