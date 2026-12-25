@@ -7,7 +7,7 @@ name: immich
 services:
   immich-server:
     container_name: immich_server
-    image: ghcr.io/haasanen/immich-sqlite:${IMMICH_VERSION:-v4.0.1-h3}
+    image: ghcr.io/haasanen/immich-sqlite:${IMMICH_VERSION:-v4.0.1-h5}
     # extends:
     #   file: hwaccel.transcoding.yml
     #   service: cpu # set to one of [nvenc, quicksync, rkmpp, vaapi, vaapi-wsl] for accelerated transcoding
